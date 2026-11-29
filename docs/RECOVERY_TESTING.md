@@ -14,14 +14,30 @@ It stops each service on purpose, checks MiLa's reaction, restarts it, and check
 recovers without restarting anything else. Results are printed and saved to `recovery-results.csv`.
 Takes 5–10 minutes.
 
-## Results
+## Results on the team PC (11/28, `Test-Recovery.ps1`)
+
+All 5 scenarios passed on Windows with Docker Desktop:
+
+| Scenario | While broken | Recovery |
+|---|---|---|
+| Backend down | no answer; dashboard shows the reconnect banner | answering again 3 s after start |
+| Database down | 503 `DATABASE_UNAVAILABLE` | backend answering 3 s after Postgres starts, no backend restart |
+| CVAT down | health check reports unreachable | CVAT reachable 28 s after start |
+| MinIO down | images 503 `STORAGE_UNAVAILABLE`; rest of the API up | images load again 85 s after start |
+| Invalid route ID | 400 `INVALID_ROUTE_ID` | nothing to recover |
+
+The first run on this PC found two real problems, both fixed: a stopped Postgres container gave a
+500 (Docker removes its hostname, so the error said "failed to resolve host", which wasn't
+recognised as "database down"), and a stopped MinIO gave a 500 for images.
+
+## All failures checked
 
 | Failure | Before | After | How it was tested |
 |---|---|---|---|
 | **Backend stops** | Dashboard showed errors; users had to reload. | Dashboard shows *Reconnecting automatically* and refreshes itself when the backend is back (about 3 s after start). | Real backend stopped/started; browser test (S2 Ticket 8). |
 | **Backend frozen** (running but not answering) | Dashboard waited forever. | Requests give up after 20 s and the dashboard reconnects. | Browser test with a backend that never answers. |
 | **Database connection drops silently** (e.g. laptop sleeps) | **Backend froze until restarted by hand.** Requests on the dead connection waited forever. Seen for real on 11/26. | Request fails after ~70 s with `DATABASE_UNAVAILABLE`; the next request works immediately once the network is back, **no restart**. | Network to a real Postgres cut mid-session (firewall rule). With the old settings the request was still hanging after 5 minutes. |
-| **Database stops** | Generic 500 `INTERNAL_ERROR`. | 503 `DATABASE_UNAVAILABLE` with a fix hint; dashboard reconnects; backend works again as soon as Postgres is back, no restart. | Real Postgres stopped/started. |
+| **Database stops** | Generic 500 `INTERNAL_ERROR`. | 503 `DATABASE_UNAVAILABLE` with a fix hint; dashboard reconnects; backend works again as soon as Postgres is back, no restart. | Real Postgres stopped/started; `Test-Recovery.ps1` scenario 2 on the team PC. |
 | **CVAT stops responding** | User had to notice and press *Refresh CVAT*. | Top-bar indicator notices within 15 s and restarts CVAT after ~45 s (never during jobs). | Browser test (S2 Ticket 8); `Test-Recovery.ps1` scenario 3. |
 | **CVAT unreachable after sleep** (traefik proxy stuck) | Startup waited 5 minutes, then failed. Seen for real on 11/26. | Startup restarts traefik automatically after 60 s and carries on. | Startup script logic tested in PowerShell with simulated Docker. |
 | **Backend frozen at startup** | Startup waited 5 minutes, then failed. | Startup restarts the backend once after 60 s. | Same. |
@@ -29,7 +45,7 @@ Takes 5–10 minutes.
 | **Invalid route ID** imported | 500 `INTERNAL_ERROR` crash. | 400 `INVALID_ROUTE_ID` with an example of a correct ID. | Real backend. |
 | **Recording openpilot can't replay** (MiLa night route) | "Replay or frame extraction failed. Check the logs." | Explains openpilot's replay crashed, most likely a newer openpilot recording, and that retrying won't help. | Unit test with the real error text from 11/4. |
 | **Restarting CVAT froze the backend** | Every other request waited while the CVAT container restarted. | Restart runs in the background; other requests keep working. | Unit test. |
-| **MinIO (image storage) stops** | — | Images fail to load while it's down; the rest of MiLa keeps working; images load again when it's back. | `Test-Recovery.ps1` scenario 4 (needs your computer). |
+| **MinIO (image storage) stops** | Images gave a generic 500 `INTERNAL_ERROR`, and each image request blocked the backend while it waited for MinIO. | Images return 503 `STORAGE_UNAVAILABLE` with a fix hint; the rest of MiLa keeps working; images load again once MinIO is back (85 s on the team PC, mostly MinIO starting up). | `Test-Recovery.ps1` scenario 4 on the team PC. |
 | **Segment download fails** | Already handled (S2 Ticket 10): each segment is retried automatically with growing waits. | Replay crashes (exit 134) are no longer retried, since they fail the same way every time; this saves several minutes per segment. | Code reviewed; replay-crash message unit-tested. |
 | **Download worker restarts mid-route** | Already handled: on startup the route is marked failed with "The download worker stopped before this route finished". | No change. The route has to be deleted and re-imported by hand (see limitations). | Code reviewed. |
 
@@ -37,13 +53,16 @@ Takes 5–10 minutes.
 
 - `shared/db/url.py`: database connections now use a 10 s connect timeout and TCP keepalives
   (dead connections are detected within about a minute instead of never).
-- `backend/main.py`: database connection errors return 503 `DATABASE_UNAVAILABLE` instead of 500.
+- `backend/main.py` + `shared/utilities/database_errors.py`: database connection errors (recognised by
+  their SQLSTATE: none, `08xxx` or `57P0x`) return 503 `DATABASE_UNAVAILABLE` instead of 500.
+- `shared/services/thumbnail_service.py`: images are read from MinIO in a background thread, and a
+  stopped MinIO returns 503 `STORAGE_UNAVAILABLE` instead of 500.
 - `shared/services/route_service.py`: invalid route IDs raise the existing `InvalidRouteIdError` (400).
 - `scripts/Start-MiLa.ps1`: waits can repair once: restart traefik if CVAT isn't reachable after
   60 s; restart the backend if it isn't answering after 60 s; explain broken `localhost`.
 - `shared/utilities/download_errors.py`: clear message for openpilot replay crashes.
 - `open_pilot_download_worker/src/main.py`: replay crashes are not retried.
-- `docs/ERROR_GUIDE.md`: documents `DATABASE_UNAVAILABLE`, `BACKEND_TIMEOUT` and the replay crash.
+- `docs/ERROR_GUIDE.md`: documents `DATABASE_UNAVAILABLE`, `STORAGE_UNAVAILABLE`, `BACKEND_TIMEOUT` and the replay crash.
 - `scripts/Test-Recovery.ps1`: repeatable recovery test.
 - Tests: `tests/unit/test_recovery.py`.
 
