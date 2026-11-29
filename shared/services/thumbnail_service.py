@@ -54,4 +54,19 @@ class ThumbnailService:
             bucket_name=artifact.bucket,
             object_name=artifact.object_key,
         )
-    
+
+    async def get_frame_image_stream(self, frame_pk: int):
+        """Stream one frame's image, e.g. for the day/night labeling page (S4 Ticket 3)."""
+        frame_artifact = await self._frame_artifact_service.get_frame_artifact(
+            frame_pk=frame_pk,
+            role=ArtifactRole.FRAME_IMAGE
+        )
+        if frame_artifact is None:
+            raise FrameArtifactNotFoundError(frame_pk=frame_pk, role=ArtifactRole.FRAME_IMAGE)
+        artifact = await self._artifact_service.get_artifact(frame_artifact.artifact_id)
+        if artifact is None:
+            raise ArtifactNotFoundError(artifact_id=frame_artifact.artifact_id)
+        return self._minio_service.minio_client.get_object(
+            bucket_name=artifact.bucket,
+            object_name=artifact.object_key,
+        )

@@ -2,11 +2,13 @@
 import logging
 
 from fastapi import APIRouter, Depends, Query
+from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.dependencies import get_session
 from db.enums import CameraType
 from repositories.frame_repository import FrameRepository
+from utilities.service_builder_utilities import build_thumbnail_service
 
 logger = logging.getLogger(__name__)
 
@@ -40,3 +42,10 @@ async def search_frames(
         }
         for f in frames
     ]
+
+
+@time_of_day_router.get("/frames/{frame_pk}/image")
+async def get_frame_image(frame_pk: int, session: AsyncSession = Depends(get_session)):
+    """One frame's picture, used by the day/night labeling page (scripts/evaluate_time_of_day.py)."""
+    stream = await build_thumbnail_service(session=session).get_frame_image_stream(frame_pk)
+    return StreamingResponse(stream, media_type="image/png")

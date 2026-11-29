@@ -2,18 +2,19 @@
 
 How it works
 ------------
-Each image gets a brightness score: the average brightness (0-255) of the top
+Each image gets a brightness score: the median brightness (0-255) of the top
 40% of the picture, which is mostly sky. If the score is below
-``TIME_OF_DAY_SKY_THRESHOLD`` (default 40) the image is tagged ``night_time``,
+``TIME_OF_DAY_SKY_THRESHOLD`` (default 35) the image is tagged ``night_time``,
 otherwise ``daytime``.
 
-Segments and routes are then labelled by majority vote of their images, so a
-few unusually dark frames (for example the first second of a recording, before
-the camera exposure settles) do not change the label of the whole segment.
+Segments and routes are then labelled by majority vote of their images. Frames
+from the first second of a recording (camera warm-up, before the exposure
+settles) are left out of the vote and take the segment's label.
 
-Measured on our two daytime routes (1,786 front camera images): the median sky
-score was 88 and 99.8% of images scored above 40. The only images below 40 were
-camera warm-up frames at the very start of a recording.
+Validation (S4 Ticket 3, see docs/TIME_OF_DAY.md): the median replaced the
+average because a few bright streetlights in a night sky pulled the average up
+and made night images look like daytime. The threshold moved from 40 to 35
+because overcast daytime skies scored as low as 41.
 """
 from __future__ import annotations
 
@@ -30,6 +31,10 @@ UNKNOWN = "unknown"
 
 TIME_OF_DAY_LABELS = (DAYTIME, NIGHT_TIME)
 
+# Frames before this frame_id in a route's first segment are camera warm-up
+# (about the first second of the recording, while the exposure settles)
+WARMUP_FRAMES = 20
+
 # Share of the image height, measured from the top, used as the "sky" region
 SKY_REGION_FRACTION = 0.4
 # Images are shrunk to this size before measuring; brightness does not need full resolution
@@ -41,13 +46,22 @@ MIXED_MIN_SHARE = 0.2
 def sky_threshold() -> float:
     """Sky brightness below this value means night. Override with TIME_OF_DAY_SKY_THRESHOLD."""
     try:
-        return float(os.getenv("TIME_OF_DAY_SKY_THRESHOLD", "40"))
+        return float(os.getenv("TIME_OF_DAY_SKY_THRESHOLD", "35"))
     except ValueError:
-        return 40.0
+        return 35.0
+
+
+def is_camera_warmup(segment_id: int, frame_id: int) -> bool:
+    """True for the first second of a recording, when the camera picture is still too dark."""
+    return segment_id == 0 and frame_id < WARMUP_FRAMES
 
 
 def measure_sky_brightness(image: str | Path | bytes) -> float:
-    """Return the average brightness (0-255) of the top part of the image."""
+    """Return the median brightness (0-255) of the top part of the image.
+
+    The median ignores small bright spots such as streetlights, which the
+    average did not (a night sky with a few lights averaged like daytime).
+    """
     from PIL import Image, ImageStat  # imported here so the module loads without Pillow
 
     source = BytesIO(image) if isinstance(image, (bytes, bytearray)) else image
@@ -56,7 +70,7 @@ def measure_sky_brightness(image: str | Path | bytes) -> float:
         gray.thumbnail(_MEASURE_SIZE)
         width, height = gray.size
         sky = gray.crop((0, 0, width, max(1, int(height * SKY_REGION_FRACTION))))
-        return round(ImageStat.Stat(sky).mean[0], 2)
+        return round(float(ImageStat.Stat(sky).median[0]), 2)
 
 
 def label_for_brightness(brightness: float, threshold: float | None = None) -> str:
