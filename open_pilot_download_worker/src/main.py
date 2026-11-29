@@ -443,6 +443,10 @@ async def process_route(
 
                         if attempt == SEGMENT_DOWNLOAD_MAX_ATTEMPTS:
                             raise
+                        # S4 Ticket 6: openpilot's replay aborting on a recording (exit 134) fails
+                        # the same way every time, so retrying only wastes minutes per segment
+                        if "replay exited early with code 134" in str(error):
+                            raise
 
                         retry_delay = (
                             SEGMENT_DOWNLOAD_RETRY_BASE_DELAY_SECONDS

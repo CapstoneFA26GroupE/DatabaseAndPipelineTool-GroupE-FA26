@@ -1,6 +1,6 @@
 from db.models.route import Route, RouteStatus
 from repositories.route_repository import RouteRepository
-from services.errors import RouteAlreadyExistsError, RouteNotFoundError
+from services.errors import RouteAlreadyExistsError, RouteNotFoundError, InvalidRouteIdError
 from utilities.open_pilot_utilities import is_valid_route_str
 
 
@@ -31,7 +31,7 @@ class RouteService:
             raise RouteAlreadyExistsError(route_id)
 
         if not is_valid_route_str(route_id):
-            raise ValueError(f"'{route_id}' is not a valid route string")
+            raise InvalidRouteIdError(route_id)
 
         return await self._route_repository.create(
             route_id=route_id,

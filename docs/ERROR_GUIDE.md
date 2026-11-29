@@ -257,8 +257,20 @@ down.
 **Fix:** find the traceback with `docker compose logs backend | grep <request-id>`, and check
 `docker compose ps`.
 
+#### DATABASE_UNAVAILABLE
+The backend is running but cannot reach the database (HTTP 503), e.g. the `postgres` container
+stopped or the connection dropped after the computer slept. The dashboard shows *Reconnecting
+automatically* and refreshes by itself once the database is back; no backend restart is needed.
+**Fix:** if it does not come back, `docker compose ps postgres` and `docker compose up -d postgres`.
+
+#### BACKEND_TIMEOUT
+The backend did not answer within 20 seconds (it is frozen or very slow). The dashboard keeps
+retrying and refreshes by itself when it answers again.
+**Fix:** if it does not recover within a minute, `docker compose restart backend`.
+
 #### NETWORK_ERROR
-The app could not reach the backend at all.
+The app could not reach the backend at all. The dashboard shows *Reconnecting automatically* and
+refreshes by itself when the backend is back.
 **Fix:** start it with `docker compose up -d backend` and check http://localhost:8000/health-check
 returns `{"status":"alive"}`. If you changed ports, check `VITE_API_URL` for the frontend.
 
@@ -281,6 +293,7 @@ These come from the background workers and are shown on the item and on the Acti
 | `The <worker> restarted while ...` | The worker stopped (crash, rebuild, `docker compose restart`) during the work, so it was marked failed on startup. | Retry: delete and re-import the route, queue a new job run, or *Retry* the export. If the worker keeps restarting, check its logs for crashes or out-of-memory errors. |
 | `N of M segments failed ...` | Some segments failed; the first error is included. Amber means the rest succeeded. | Open the failed segments to see each reason. |
 | `N of M segments failed to download` | Some segments could not be extracted from comma.ai. | See the segment's reason; usually a replay/extraction error, below. |
+| `openpilot's replay tool crashed while reading this recording` | openpilot's replay aborted (exit 134) while reading the recording's logs, most likely because it was recorded with a newer openpilot version than the pipeline's v0.9.8. Seen with MiLa's night route `2d316dc7e5754b05/00000003--abd4d49a2a`. | Retrying won't help. Use a route from a supported device, or report the route ID to the project team. |
 | `RuntimeError: extraction exited with code ...` / `replay exited early ...` | openpilot could not replay or extract the segment. | Check `docker compose logs open_pilot_download_worker`. The segment may be incomplete on comma.ai; re-import later. |
 | `route processing exceeded timeout` | Extraction took longer than `ROUTE_PROCESS_TIMEOUT_SECONDS`. | Increase the timeout or retry. |
 | `Route ... has no file_path` | The upload worker can't find the downloaded files. | Delete and re-import the route. |

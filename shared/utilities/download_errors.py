@@ -20,4 +20,8 @@ def describe_download_failure(error: Exception) -> dict[str, str]:
         return {'code': 'comma_service_error', 'message': 'Comma could not complete the request. Try again later; if it continues, ask your project contact to check the Comma service.'}
     if isinstance(error, (httpx.RequestError, TimeoutError)):
         return {'code': 'connection_failed', 'message': 'The download timed out or could not connect. Check your internet connection and retry.'}
+    if 'replay exited early with code 134' in str(error):
+        # S4 Ticket 6: seen with MiLa's night route 2d316dc7e5754b05/00000003--abd4d49a2a.
+        # Code 134 = openpilot's replay tool aborted while reading the recording's logs.
+        return {'code': 'replay_crashed', 'message': "openpilot's replay tool crashed while reading this recording. This usually means the recording was made with a newer openpilot version than this pipeline supports (v0.9.8). Other routes are not affected. Ask your project contact for a route from a supported device, or report this route ID to the project team."}
     return {'code': 'processing_failed', 'message': 'Replay or frame extraction failed. Check the download-worker logs for details, then retry. Contact your project team if the error continues.'}

@@ -95,6 +95,20 @@ _MISSING_FILE_HINT = (
 
 # ─── Routes ──────────────────────────────────────────────────────────────────
 
+class DatabaseUnavailableError(PipelineError):
+    """S4 Ticket 6: the database can't be reached. Returned as 503 so the dashboard reconnects by itself."""
+
+    code = "DATABASE_UNAVAILABLE"
+    status_code = 503
+    hint = (
+        "The database is not reachable. The dashboard retries automatically. If it does not "
+        "come back, check it is running: docker compose ps postgres (start it: docker compose up -d postgres)."
+    )
+
+    def __init__(self) -> None:
+        super().__init__("Could not reach the database.")
+
+
 class RouteAlreadyExistsError(AlreadyExistsError):
     code = "ROUTE_ALREADY_EXISTS"
     hint = (

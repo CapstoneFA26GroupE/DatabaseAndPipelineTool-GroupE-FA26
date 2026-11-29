@@ -19,7 +19,8 @@ from api.request_context import (
     reset_request_id,
     set_request_id,
 )
-from services.errors import PipelineError
+from services.errors import DatabaseUnavailableError, PipelineError
+from sqlalchemy.exc import DBAPIError, OperationalError as SAOperationalError
 from services.audit_service import AuditService
 from api.audit import (
     AUDITED_METHODS,
@@ -147,6 +148,16 @@ async def handle_pipeline_error(request: Request, exc: PipelineError) -> JSONRes
         exc.message,
     )
     return _error_response(exc.status_code, exc.to_dict())
+
+
+@app.exception_handler(SAOperationalError)
+async def handle_database_unavailable(request: Request, exc: SAOperationalError) -> JSONResponse:
+    # S4 Ticket 6: database down or connection lost -> 503 with a clear message (was a generic 500).
+    # The dashboard treats 503 as "backend unreachable" and reconnects by itself.
+    if isinstance(exc, DBAPIError) and exc.connection_invalidated is False and "connect" not in str(exc.orig).lower():
+        raise exc
+    logger.error("%s %s -> 503 DATABASE_UNAVAILABLE: %s", request.method, request.url.path, exc.orig)
+    return await handle_pipeline_error(request, DatabaseUnavailableError())
 
 
 @app.exception_handler(RequestValidationError)
