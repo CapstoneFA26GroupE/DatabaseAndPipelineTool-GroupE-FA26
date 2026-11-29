@@ -93,6 +93,20 @@ _MISSING_FILE_HINT = (
 )
 
 
+class StorageUnavailableError(PipelineError):
+    """S4 Ticket 6: MinIO (image storage) can't be reached. Images fail; the rest of MiLa keeps working."""
+
+    code = "STORAGE_UNAVAILABLE"
+    status_code = 503
+    hint = (
+        "Image storage (MinIO) is not reachable, so images cannot load right now. Everything else "
+        "keeps working. Check it is running: docker compose ps minio (start it: docker compose up -d minio)."
+    )
+
+    def __init__(self) -> None:
+        super().__init__("Could not reach image storage (MinIO).")
+
+
 # ─── Routes ──────────────────────────────────────────────────────────────────
 
 class DatabaseUnavailableError(PipelineError):

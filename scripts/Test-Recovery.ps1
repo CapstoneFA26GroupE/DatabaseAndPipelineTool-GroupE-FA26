@@ -14,7 +14,7 @@
   invalid route ID. Takes about 5-10 minutes (CVAT is slow to restart).
 #>
 param(
-    [string]$Api = 'http://localhost:8000',
+    [string]$Api = 'http://127.0.0.1:8000',  # 127.0.0.1: Windows PowerShell can fail on 'localhost' when curl works
     [int]$RecoveryTimeoutSeconds = 180,
     [string]$OutFile = 'recovery-results.csv'
 )
@@ -108,8 +108,10 @@ Add-Result 'CVAT down' "health check says reachable=$reachableWhileDown" `
 Write-Host "`n[4/5] MinIO (image storage) stops"
 $routes = (Get-Api '/routes/').Body
 $thumb = $null
-if ($routes) {
-    $rid = [uri]::EscapeDataString($routes[0].route_id)
+$ready = @($routes | Where-Object { $_.status -eq 'uploaded' }) | Select-Object -First 1
+if ($ready) {
+    # Use a route whose images are in storage (a failed route has none, so it always answers 404)
+    $rid = [uri]::EscapeDataString($ready.route_id)
     $thumb = "/segments/$rid/0/thumbnail"
 }
 Invoke-Docker @('compose', 'stop', 'minio') | Out-Null
@@ -119,7 +121,7 @@ Invoke-Docker @('compose', 'start', 'minio') | Out-Null
 $secs = if ($thumb) { Wait-Until { (Get-Api $thumb -TimeoutSec 15).Status -eq 200 } } else { $null }
 Add-Result 'MinIO down' "image request status $($broken.Status) $($broken.Code); rest of API up=$apiStillUp" `
     $(if ($null -ne $secs) { "images load again ${secs}s after start" } else { 'images did not come back (or no route to test)' }) `
-    ($apiStillUp -and $null -ne $secs) 'Images fail while storage is down; everything else keeps working.'
+    ($broken.Status -eq 503 -and $broken.Code -eq 'STORAGE_UNAVAILABLE' -and $apiStillUp -and $null -ne $secs) 'Expected 503 STORAGE_UNAVAILABLE for images; everything else keeps working.'
 
 # ── 5. Invalid route ID ──────────────────────────────────────────────────────
 Write-Host "`n[5/5] Importing an invalid route ID"

@@ -263,6 +263,12 @@ stopped or the connection dropped after the computer slept. The dashboard shows 
 automatically* and refreshes by itself once the database is back; no backend restart is needed.
 **Fix:** if it does not come back, `docker compose ps postgres` and `docker compose up -d postgres`.
 
+#### STORAGE_UNAVAILABLE
+The backend cannot reach MinIO, where the images are stored (HTTP 503), e.g. the `minio` container
+stopped. Thumbnails and frame images fail to load; routes, jobs and everything else keep working, and
+images load again by themselves once MinIO is back.
+**Fix:** `docker compose ps minio`, then `docker compose up -d minio` if it is not running.
+
 #### BACKEND_TIMEOUT
 The backend did not answer within 20 seconds (it is frozen or very slow). The dashboard keeps
 retrying and refreshes by itself when it answers again.
