@@ -158,7 +158,9 @@ services:
       <<: *python-service-env
     entrypoint: ["python", "/app/scripts/evaluate_depth.py"]
     volumes:
+      # code is mounted live so changes to the evaluation never need an image rebuild
       - ./scripts:/app/scripts:ro
+      - ./shared:/app/shared:ro
       - ./depth_eval_output:/app/depth_eval_output
       - mila_model_cache:/root/.cache/huggingface
     depends_on:
