@@ -292,7 +292,11 @@ def build_record(camera, key, scenario_key, scenario, clip, result, focal, secon
               "focal_px": focal, "seconds": seconds, "sky_fraction": result.sky_fraction,
               "processed_size": f"{result.processed_shape[1]}x{result.processed_shape[0]}"}
     record.update(frame_stats(result.depth, result.valid))
-    if result.units == "meters" and focal:
+    if camera == WIDE:
+        # the wide camera is a fisheye whose lower part shows the dashboard, not the road, so the road check
+        # does not apply; it is judged by how well it agrees with the front camera instead
+        record["road_fit_reason"] = "not checked: the wide camera's lower image is the dashboard"
+    elif result.units == "meters" and focal:
         fit = road_plane_fit(result.depth, result.valid, focal)
         record.update({"road_fit_ok": fit.ok, "road_fit_reason": fit.reason or None,
                        "implied_camera_height_m": fit.camera_height_m, "horizon_row": fit.horizon_row,

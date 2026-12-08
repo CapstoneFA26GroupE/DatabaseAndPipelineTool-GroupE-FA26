@@ -111,9 +111,11 @@ def test_evaluate_route_end_to_end(database, tmp_path, monkeypatch):
     assert set(results["meta"]["scenarios_in_route"]) == {
         "day · signalized intersection · stopped", "day · open road · moving"}
     assert len(front) == 12 and len(wide) == 4  # 2 scenarios x 2 clips x 3 frames, one wide frame per clip
-    for record in front + wide:
+    for record in front:
         assert record["scale_error"] == pytest.approx(0.10, abs=0.01)  # the fake model is 10% too far
         assert record["road_fit_ok"] and record["road_residual"] < 0.01
+    for record in wide:  # the wide camera sees the dashboard below the windshield, so no road check
+        assert record.get("scale_error") is None and "dashboard" in record["road_fit_reason"]
     with_flicker = [r for r in front if r.get("road_change") is not None]
     assert len(with_flicker) == 8 and all(r["road_change"] == pytest.approx(0) for r in with_flicker)
     assert all(r.get("problems") == [] for r in records)
