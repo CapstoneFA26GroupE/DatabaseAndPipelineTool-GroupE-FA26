@@ -61,3 +61,56 @@ def test_stopped_storage_gives_a_clear_error():
     service = ThumbnailService(None, StoppedMinio(), None, None, None)
     with pytest.raises(StorageUnavailableError):
         asyncio.run(service._open_object("frames", "a.png"))
+
+
+# ── Interrupted downloads/uploads and missing input data (S4 Ticket 6) ────────
+
+def _segment_folder(tmp_path, images=2, log=True):
+    folder = tmp_path / "7"
+    (folder / "front").mkdir(parents=True)
+    for i in range(images):
+        (folder / "front" / f"{i}.png").write_bytes(b"png")
+    if log:
+        (folder / "logs.json").write_text("{}")
+    return folder
+
+
+def test_complete_segment_folder_has_nothing_missing(tmp_path):
+    from utilities.recovery import find_missing_segment_data
+    assert find_missing_segment_data(_segment_folder(tmp_path)) is None
+
+
+def test_missing_segment_data_is_described(tmp_path):
+    from utilities.recovery import find_missing_segment_data
+    assert "does not exist" in find_missing_segment_data(tmp_path / "gone")
+    assert "no images" in find_missing_segment_data(_segment_folder(tmp_path, images=0))
+
+
+def test_missing_log_is_described(tmp_path):
+    from utilities.recovery import find_missing_segment_data
+    assert "logs.json" in find_missing_segment_data(_segment_folder(tmp_path, log=False))
+
+
+def test_work_is_resumed_once_then_not_again():
+    from utilities.recovery import DOWNLOAD_RESUMES_KEY, can_auto_resume, with_resume_counted
+    meta = {"time_of_day": {"label": "daytime"}}
+    assert can_auto_resume(meta, DOWNLOAD_RESUMES_KEY)
+    meta = with_resume_counted(meta, DOWNLOAD_RESUMES_KEY)
+    assert meta[DOWNLOAD_RESUMES_KEY] == 1
+    assert meta["time_of_day"] == {"label": "daytime"}  # other meta kept
+    assert not can_auto_resume(meta, DOWNLOAD_RESUMES_KEY)
+    assert can_auto_resume(None, DOWNLOAD_RESUMES_KEY)
+
+
+def test_missing_data_error_is_clear():
+    from services.errors import SegmentDataMissingError
+    error = SegmentDataMissingError("abc|def", 3, "no images in /app/data/x/3")
+    assert error.code == "SEGMENT_DATA_MISSING"
+    assert "Segment 3" in str(error) and "no images" in str(error)
+    assert "Retry" in error.hint
+
+
+def test_only_failed_routes_can_be_retried():
+    from services.errors import RouteNotFailedError
+    error = RouteNotFailedError("abc|def", "downloading")
+    assert error.status_code == 409 and error.code == "ROUTE_NOT_FAILED"

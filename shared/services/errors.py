@@ -134,6 +134,22 @@ class RouteAlreadyExistsError(AlreadyExistsError):
         super().__init__(f"Route {route_id} already exists", context={"route_id": route_id})
 
 
+class RouteNotFailedError(ConflictError):
+    """S4 Ticket 6: only failed routes can be retried."""
+
+    code = "ROUTE_NOT_FAILED"
+    hint = (
+        "Only failed routes can be retried. Wait for this route to finish, or delete it "
+        "if you want to import it again."
+    )
+
+    def __init__(self, route_id: str, status: str) -> None:
+        super().__init__(
+            f"Route {route_id} is {status}, not failed, so it can't be retried",
+            context={"route_id": route_id, "status": status},
+        )
+
+
 class RouteNotFoundError(NotFoundError):
     code = "ROUTE_NOT_FOUND"
     hint = (
@@ -211,6 +227,22 @@ class SegmentAlreadyExistsError(AlreadyExistsError):
         super().__init__(
             f"Segment {segment_id} for route {route_id} already exists",
             context={"route_id": route_id, "segment_id": segment_id},
+        )
+
+
+class SegmentDataMissingError(PipelineError):
+    """S4 Ticket 6: a segment's downloaded files are gone before upload (missing input data)."""
+
+    code = "SEGMENT_DATA_MISSING"
+    hint = (
+        "The downloaded files for this segment are missing (deleted, moved, or the disk filled "
+        "up before upload). Press Retry on the route to download it again."
+    )
+
+    def __init__(self, route_id: str, segment_id: int, missing: str) -> None:
+        super().__init__(
+            f"Segment {segment_id}: downloaded files are missing ({missing}).",
+            context={"route_id": route_id, "segment_id": segment_id, "missing": missing},
         )
 
 

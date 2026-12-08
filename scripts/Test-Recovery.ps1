@@ -12,14 +12,21 @@
 
   Scenarios: backend down, database down, CVAT down, MinIO (storage) down,
   invalid route ID. Takes about 5-10 minutes (CVAT is slow to restart).
+
+  Add -DownloadTest for a 6th scenario: a download interrupted by the download worker
+  restarting. It presses Retry on a failed route (needs one on the dashboard), waits until it
+  is downloading, restarts open_pilot_download_worker, and checks the download resumes by
+  itself instead of failing. Adds about 2-5 minutes.
 #>
 param(
     [string]$Api = 'http://127.0.0.1:8000',  # 127.0.0.1: Windows PowerShell can fail on 'localhost' when curl works
     [int]$RecoveryTimeoutSeconds = 180,
-    [string]$OutFile = 'recovery-results.csv'
+    [string]$OutFile = 'recovery-results.csv',
+    [switch]$DownloadTest
 )
 $ErrorActionPreference = 'Stop'
 $results = New-Object System.Collections.Generic.List[object]
+$total = if ($DownloadTest) { 6 } else { 5 }
 
 function Invoke-Docker {
     param([string[]]$Arguments)
@@ -74,7 +81,7 @@ $health = Get-Api '/cvat/health'
 if ($health.Status -eq 200 -and $health.Body.active) { throw 'A job run or CVAT import is in progress. Wait for it to finish, then run this again.' }
 
 # ── 1. Backend down ──────────────────────────────────────────────────────────
-Write-Host "`n[1/5] Backend stops"
+Write-Host "`n[1/$total] Backend stops"
 Invoke-Docker @('compose', 'stop', 'backend') | Out-Null
 $broken = Get-Api '/routes/' -TimeoutSec 10
 Invoke-Docker @('compose', 'start', 'backend') | Out-Null
@@ -84,7 +91,7 @@ Add-Result 'Backend down' "no answer (status $($broken.Status)); dashboard shows
     'Dashboard reconnects and refreshes by itself (S2 Ticket 8).'
 
 # ── 2. Database down ─────────────────────────────────────────────────────────
-Write-Host "`n[2/5] Database (postgres) stops"
+Write-Host "`n[2/$total] Database (postgres) stops"
 Invoke-Docker @('compose', 'stop', 'postgres') | Out-Null
 $broken = Get-Api '/routes/' -TimeoutSec 90
 Invoke-Docker @('compose', 'start', 'postgres') | Out-Null
@@ -94,7 +101,7 @@ Add-Result 'Database down' "status $($broken.Status) $($broken.Code)" `
     ($broken.Status -eq 503 -and $broken.Code -eq 'DATABASE_UNAVAILABLE' -and $null -ne $secs) 'Expected 503 DATABASE_UNAVAILABLE.'
 
 # ── 3. CVAT down ─────────────────────────────────────────────────────────────
-Write-Host "`n[3/5] CVAT server stops"
+Write-Host "`n[3/$total] CVAT server stops"
 Invoke-Docker @('stop', 'cvat_server') | Out-Null
 $broken = Get-Api '/cvat/health'
 $reachableWhileDown = if ($broken.Body) { $broken.Body.reachable } else { $null }
@@ -105,7 +112,7 @@ Add-Result 'CVAT down' "health check says reachable=$reachableWhileDown" `
     ($reachableWhileDown -eq $false -and $null -ne $secs) 'Dashboard indicator would restart CVAT by itself after ~45s if it stayed down.'
 
 # ── 4. MinIO (image storage) down ────────────────────────────────────────────
-Write-Host "`n[4/5] MinIO (image storage) stops"
+Write-Host "`n[4/$total] MinIO (image storage) stops"
 $routes = (Get-Api '/routes/').Body
 $thumb = $null
 $ready = @($routes | Where-Object { $_.status -eq 'uploaded' }) | Select-Object -First 1
@@ -124,10 +131,40 @@ Add-Result 'MinIO down' "image request status $($broken.Status) $($broken.Code);
     ($broken.Status -eq 503 -and $broken.Code -eq 'STORAGE_UNAVAILABLE' -and $apiStillUp -and $null -ne $secs) 'Expected 503 STORAGE_UNAVAILABLE for images; everything else keeps working.'
 
 # ── 5. Invalid route ID ──────────────────────────────────────────────────────
-Write-Host "`n[5/5] Importing an invalid route ID"
+Write-Host "`n[5/$total] Importing an invalid route ID"
 $bad = Get-Api '/routes/' -Method 'POST' -Body '{"route_id": "not-a-real-route"}'
 Add-Result 'Invalid route ID' "status $($bad.Status) $($bad.Code)" 'nothing to recover' `
     ($bad.Status -eq 400 -and $bad.Code -eq 'INVALID_ROUTE_ID') 'Expected 400 INVALID_ROUTE_ID with an example of a valid ID (was a 500 crash).'
+
+# ── 6. Interrupted download (optional) ───────────────────────────────────────
+if ($DownloadTest) {
+    Write-Host "`n[6/$total] Download worker restarts in the middle of a download"
+    $failedRoute = @((Get-Api '/routes/').Body | Where-Object { $_.status -eq 'failed' }) | Select-Object -First 1
+    if (-not $failedRoute) {
+        Add-Result 'Interrupted download' 'no failed route to retry' 'not tested' $false 'Needs a failed route on the dashboard.'
+    } else {
+        $rid = [uri]::EscapeDataString($failedRoute.route_id)
+        $retry = Get-Api "/routes/$rid/retry" -Method 'POST'
+        Write-Host "  Pressed Retry on $($failedRoute.route_id) (status $($retry.Status)); waiting for it to download..."
+        $started = Wait-Until { (Get-Api "/routes/$rid").Body.status -eq 'downloading' }
+        if ($null -eq $started) {
+            Add-Result 'Interrupted download' "Retry status $($retry.Status); route never started downloading" 'not tested' $false 'Check the download worker logs.'
+        } else {
+            Start-Sleep -Seconds 20   # let it get into the middle of a segment
+            $restartedAt = (Get-Date).ToUniversalTime().AddSeconds(-2).ToString('yyyy-MM-ddTHH:mm:ssZ')
+            Invoke-Docker @('compose', 'restart', 'open_pilot_download_worker') | Out-Null
+            # The restarted worker logs this when it puts the interrupted route back in the queue
+            $resumed = Wait-Until {
+                $log = (& docker compose logs open_pilot_download_worker --since $restartedAt 2>&1) -join "`n"
+                $log -match [regex]::Escape("Resuming interrupted download: route=$($failedRoute.route_id)")
+            }
+            $statusNow = (Get-Api "/routes/$rid").Body.status
+            Add-Result 'Interrupted download' "worker restarted mid-download; route status now '$statusNow'" `
+                $(if ($null -ne $resumed) { "resumed by itself $($resumed)s after restart, no manual retry" } else { 'did not resume' }) `
+                ($null -ne $resumed -and $statusNow -ne 'failed') 'Resumed once automatically, keeping finished segments (was: route failed, delete and import again).'
+        }
+    }
+}
 
 # ── Summary ──────────────────────────────────────────────────────────────────
 Write-Host "`nResults"

@@ -3,6 +3,7 @@ from datetime import datetime
 from db.models.segment import Segment, SegmentStatus
 from repositories.segment_repository import SegmentRepository
 from services.errors import SegmentAlreadyExistsError, SegmentNotFoundError
+from utilities.recovery import with_resume_counted
 
 
 # Service layer for managing segments
@@ -94,6 +95,14 @@ class SegmentService:
         else:
             meta["time_of_day"] = summary
         segment.segment_meta = meta
+        return await self._segment_repository.save(segment)
+
+    async def count_resume(self, route_id: str, segment_id: int, key: str) -> Segment:
+        """Record one automatic resume of this segment in its meta (S4 Ticket 6)."""
+        segment = await self._segment_repository.get_by_id(route_id, segment_id)
+        if segment is None:
+            raise SegmentNotFoundError(route_id, segment_id)
+        segment.segment_meta = with_resume_counted(segment.segment_meta, key)
         return await self._segment_repository.save(segment)
 
     async def delete_segment(self, route_id: str, segment_id: int) -> None:

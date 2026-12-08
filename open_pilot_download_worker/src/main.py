@@ -37,6 +37,7 @@ from utilities.error_utilities import (
     summarize_segment_failures,
 )
 from utilities.logging_utilities import configure_logging
+from utilities.recovery import DOWNLOAD_RESUMES_KEY, MAX_AUTO_RESUMES, can_auto_resume
 from utilities.timing_utilities import convert_milliseconds_to_timestamp
 
 
@@ -195,57 +196,142 @@ async def _force_stop_process(
         pass
 
 
-async def _mark_stale_downloading_routes_as_failed(
+async def _find_interrupted_routes(
     route_service: RouteService,
-    session: AsyncSession,
+    segment_service: SegmentService,
+) -> list[Route]:
+    """Routes this worker was in the middle of downloading when it stopped.
+
+    Only one download worker runs, so at startup anything still downloading was interrupted.
+    The route status alone isn't enough: the upload worker sets a route to "uploading" as soon
+    as its first segment uploads, while later segments are still downloading.
+    """
+    route_ids = {
+        route.route_id
+        for route in await route_service.get_routes_by_status(status=RouteStatus.DOWNLOADING)
+    }
+    for status in (SegmentStatus.DOWNLOADING, SegmentStatus.DOWNLOAD_QUEUE):
+        for segment in await segment_service.get_segments_by_status(status=status):
+            route_ids.add(segment.route_id)
+
+    routes = []
+    for route_id in sorted(route_ids):
+        route = await route_service.get_route(route_id=route_id)
+        # A route still waiting in the queue hasn't started, so there is nothing to recover
+        if route is not None and route.status != RouteStatus.DOWNLOAD_QUEUE:
+            routes.append(route)
+    return routes
+
+
+async def _resume_interrupted_route(
+    route: Route,
+    route_service: RouteService,
+    segment_service: SegmentService,
 ) -> None:
-    stale_routes = await route_service.get_routes_by_status(
-        status=RouteStatus.DOWNLOADING
-    )
-    if not stale_routes:
-        return
-
-    for route in stale_routes:
-        message = (
-            "The open_pilot_download_worker restarted while this route was "
-            "downloading. Restart the services and retry the route."
-        )
-        details = {"code": "interrupted", "message": message}
-
-        async def mark_stale_route_failed() -> None:
-            await route_service.set_status(
+    """Put an interrupted route back in the queue; finished segments are kept (S4 Ticket 6)."""
+    await route_service.count_resume(route.route_id, DOWNLOAD_RESUMES_KEY)
+    for segment in await segment_service.get_segments_by_route(route_id=route.route_id):
+        if segment.status == SegmentStatus.DOWNLOADING:
+            # Its files were only partly written: download this segment again from the start
+            if route.file_path:
+                shutil.rmtree(DATA_ROOT / str(route.file_path) / str(segment.segment_id), ignore_errors=True)
+            await segment_service.set_status(
                 route_id=route.route_id,
-                status=RouteStatus.FAILED,
+                segment_id=segment.segment_id,
+                status=SegmentStatus.DOWNLOAD_QUEUE,
+            )
+    await route_service.set_download_retry(route.route_id, None)
+    await route_service.set_status(route_id=route.route_id, status=RouteStatus.DOWNLOAD_QUEUE)
+
+
+async def _fail_interrupted_route(
+    route: Route,
+    route_service: RouteService,
+    segment_service: SegmentService,
+) -> str:
+    """Give up on a route that was interrupted again after being resumed. Returns the message."""
+    message = (
+        f"The download was interrupted {MAX_AUTO_RESUMES + 1} times (the "
+        "open_pilot_download_worker stopped while downloading). Check that Docker has enough "
+        "memory and disk space, then press Retry."
+    )
+    segments = await segment_service.get_segments_by_route(route_id=route.route_id)
+    for segment in segments:
+        if segment.status in (SegmentStatus.DOWNLOADING, SegmentStatus.DOWNLOAD_QUEUE):
+            if route.file_path:
+                shutil.rmtree(DATA_ROOT / str(route.file_path) / str(segment.segment_id), ignore_errors=True)
+            await segment_service.set_status(
+                route_id=route.route_id,
+                segment_id=segment.segment_id,
+                status=SegmentStatus.FAILED,
                 error=message,
             )
-            await route_service.set_download_error(route.route_id, details)
-            await route_service.set_download_retry(route.route_id, None)
 
-        await record_failure(
-            session,
-            logger,
-            f"stale route {route.route_id}",
-            mark_stale_route_failed,
-        )
-
+    # Segments that finished downloading still get uploaded; the route only fails if none did
+    finished = [
+        segment for segment in segments
+        if segment.status in (SegmentStatus.UPLOAD_QUEUE, SegmentStatus.UPLOADING, SegmentStatus.UPLOADED)
+    ]
+    await route_service.set_download_retry(route.route_id, None)
+    await route_service.set_download_error(route.route_id, {"code": "interrupted", "message": message})
+    if finished:
+        await route_service.set_status(route_id=route.route_id, status=RouteStatus.UPLOAD_QUEUE, error=message)
+    else:
+        await route_service.set_status(route_id=route.route_id, status=RouteStatus.FAILED, error=message)
         if route.file_path:
-            shutil.rmtree(
-                DATA_ROOT / str(route.file_path),
-                ignore_errors=True,
-            )
+            shutil.rmtree(DATA_ROOT / str(route.file_path), ignore_errors=True)
+    return message
 
-        logger.warning(
-            "Marked stale route as failed on startup: route=%s",
-            route.route_id,
-        )
+
+async def _recover_interrupted_downloads(
+    route_service: RouteService,
+    segment_service: SegmentService,
+    session: AsyncSession,
+) -> None:
+    """On startup, resume downloads that were cut off when this worker stopped (S4 Ticket 6).
+
+    Before, an interrupted route was always marked failed and had to be deleted and imported
+    again. Now it is resumed once, keeping the segments that already finished. If it is
+    interrupted again it fails with a clear message instead of looping forever.
+    """
+    for route in await _find_interrupted_routes(route_service, segment_service):
+        route_id = route.route_id
+        if can_auto_resume(route.meta, DOWNLOAD_RESUMES_KEY):
+            await record_failure(
+                session,
+                logger,
+                f"resume route {route_id}",
+                lambda: _resume_interrupted_route(route, route_service, segment_service),
+            )
+            await session.commit()
+            logger.warning("Resuming interrupted download: route=%s", route_id)
+            await record_audit(
+                "route.download.resumed",
+                OUTCOME_WARNING,
+                entity_type="route",
+                entity_id=route_id,
+                route_id=route_id,
+                message="The download worker restarted mid-download; the route was put back in the queue.",
+                error_code="interrupted",
+            )
+            continue
+
+        holder: dict[str, str] = {}
+
+        async def fail_route() -> None:
+            holder["message"] = await _fail_interrupted_route(route, route_service, segment_service)
+
+        await record_failure(session, logger, f"stale route {route_id}", fail_route)
+        await session.commit()
+        logger.warning("Interrupted download failed after automatic resume: route=%s", route_id)
         await record_audit(
             "route.download.interrupted",
             OUTCOME_FAILURE,
             entity_type="route",
-            entity_id=route.route_id,
-            route_id=route.route_id,
-            message=message,
-            error_code=details["code"],
+            entity_id=route_id,
+            route_id=route_id,
+            message=holder.get("message"),
+            error_code="interrupted",
         )
 
 
@@ -386,7 +472,8 @@ async def process_route(
     session: AsyncSession,
 ) -> None:
     route_id = route_to_process.route_id
-    unique_path = str(uuid4())
+    # A resumed route keeps its folder so segments waiting for upload still find their files
+    unique_path = str(getattr(route_to_process, "file_path", None) or uuid4())
     data_dir = DATA_ROOT / unique_path
     failures: dict[int, str | None] = {}
     segment_ids: list[int] = []
@@ -402,11 +489,27 @@ async def process_route(
         )
         await session.commit()
 
-        segments_to_download = await create_segments_for_route(
-            route_to_process,
-            segment_service,
-        )
-        segment_ids = [segment.segment_id for segment in segments_to_download]
+        existing_segments = await segment_service.get_segments_by_route(route_id=route_id)
+        if existing_segments:
+            # S4 Ticket 6: resuming an interrupted download. Keep finished segments and
+            # download only the ones still queued.
+            logger.info("Resuming route %s from where it stopped", route_id)
+            segments_to_download = [
+                segment for segment in existing_segments
+                if segment.status == SegmentStatus.DOWNLOAD_QUEUE
+            ]
+            segment_ids = [segment.segment_id for segment in existing_segments]
+            failures.update({
+                segment.segment_id: segment.error
+                for segment in existing_segments
+                if segment.status == SegmentStatus.FAILED
+            })
+        else:
+            segments_to_download = await create_segments_for_route(
+                route_to_process,
+                segment_service,
+            )
+            segment_ids = [segment.segment_id for segment in segments_to_download]
         await session.commit()
 
         logger.info("Found %d segments for %s", len(segment_ids), route_id)
@@ -435,6 +538,10 @@ async def process_route(
                             segment_path=f"{route_id}/{segment_id}",
                             output_dir=data_dir / str(segment_id),
                         )
+                        # S4 Ticket 6: stop after a successful attempt. Without this, every
+                        # segment that downloaded fine was downloaded again until all attempts
+                        # were used up (3x the download time).
+                        break
                     except Exception as error:
                         shutil.rmtree(
                             data_dir / str(segment_id),
@@ -616,8 +723,9 @@ async def main() -> None:
             segment_repository = SegmentRepository(session=session)
             segment_service = SegmentService(segment_repository=segment_repository)
 
-            await _mark_stale_downloading_routes_as_failed(
+            await _recover_interrupted_downloads(
                 route_service,
+                segment_service,
                 session,
             )
 

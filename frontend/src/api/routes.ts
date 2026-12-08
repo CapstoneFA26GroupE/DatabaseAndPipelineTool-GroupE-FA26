@@ -20,6 +20,14 @@ export async function createRoute(routeId: string): Promise<Route> {
   return mapRoute(data);
 }
 
+/** Run a failed route through the pipeline again (S4 Ticket 6). */
+export async function retryRoute(routeId: string): Promise<Route> {
+  const data = await apiFetch<RouteResponse>(`/routes/${encodeURIComponent(routeId)}/retry`, {
+    method: "POST",
+  });
+  return mapRoute(data);
+}
+
 export async function deleteRoute(routeId: string): Promise<void> {
   await apiFetch<void>(`/routes/${encodeURIComponent(routeId)}`, { method: "DELETE" });
 }

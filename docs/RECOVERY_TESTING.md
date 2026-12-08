@@ -14,6 +14,13 @@ It stops each service on purpose, checks MiLa's reaction, restarts it, and check
 recovers without restarting anything else. Results are printed and saved to `recovery-results.csv`.
 Takes 5–10 minutes.
 
+To also test an **interrupted download**, add `-DownloadTest` (needs a failed route on the dashboard;
+the script presses Retry on it, restarts the download worker mid-download and checks it resumes):
+
+```
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Test-Recovery.ps1 -DownloadTest
+```
+
 ## Results on the team PC (11/28, `Test-Recovery.ps1`)
 
 All 5 scenarios passed on Windows with Docker Desktop:
@@ -47,7 +54,11 @@ recognised as "database down"), and a stopped MinIO gave a 500 for images.
 | **Restarting CVAT froze the backend** | Every other request waited while the CVAT container restarted. | Restart runs in the background; other requests keep working. | Unit test. |
 | **MinIO (image storage) stops** | Images gave a generic 500 `INTERNAL_ERROR`, and each image request blocked the backend while it waited for MinIO. | Images return 503 `STORAGE_UNAVAILABLE` with a fix hint; the rest of MiLa keeps working; images load again once MinIO is back (85 s on the team PC, mostly MinIO starting up). | `Test-Recovery.ps1` scenario 4 on the team PC. |
 | **Segment download fails** | Already handled (S2 Ticket 10): each segment is retried automatically with growing waits. | Replay crashes (exit 134) are no longer retried, since they fail the same way every time; this saves several minutes per segment. | Code reviewed; replay-crash message unit-tested. |
-| **Download worker restarts mid-route** | Already handled: on startup the route is marked failed with "The download worker stopped before this route finished". | No change. The route has to be deleted and re-imported by hand (see limitations). | Code reviewed. |
+| **Every successful segment downloaded 3 times** | A bug in the retry loop: after a successful download it never stopped, so each segment was extracted again until all 3 attempts were used. Imports took about 3x as long. | Stops after the first successful attempt; a failed attempt is still retried. | Unit tests (`test_open_pilot_download_worker.py`): success = 1 attempt, fail-then-success = 2. |
+| **Download worker restarts mid-download** (interrupted download) | Route marked failed; it had to be deleted and imported again. Segments still downloading stayed stuck if the route had already started uploading. | **Resumes by itself** once: finished segments and their files are kept, the half-written segment is downloaded again. A second interruption fails only the unfinished segments with a clear message; finished ones still upload. | Real Postgres + worker code (resume, finish, second interruption); `Test-Recovery.ps1 -DownloadTest` scenario 6. |
+| **Upload worker restarts mid-upload** | Segment marked failed ("delete the route and import it again"). | Back in the upload queue if its files are still there; frames already uploaded are skipped. Fails with a clear message if interrupted twice or the files are gone. | Real Postgres + worker code. |
+| **Missing input data** (downloaded files deleted before upload) | Raw file-path error, or, if only the images were gone, the segment was marked **uploaded with 0 images**. | Checked before uploading: the segment fails with `SEGMENT_DATA_MISSING`, saying exactly what is missing (folder, images, or `logs.json`). | Real Postgres + worker code; unit tests. |
+| **Failed route** | Only fix was to delete it and import it again. | **Retry** button on the route card and route page (`POST /routes/{id}/retry`): clears the old data and runs it again. Only failed routes can be retried (409 `ROUTE_NOT_FAILED` otherwise). | Real Postgres + backend (retry, 409, 404). |
 
 ## What changed
 
@@ -63,8 +74,14 @@ recognised as "database down"), and a stopped MinIO gave a 500 for images.
 - `shared/utilities/download_errors.py`: clear message for openpilot replay crashes.
 - `open_pilot_download_worker/src/main.py`: replay crashes are not retried.
 - `docs/ERROR_GUIDE.md`: documents `DATABASE_UNAVAILABLE`, `STORAGE_UNAVAILABLE`, `BACKEND_TIMEOUT` and the replay crash.
-- `scripts/Test-Recovery.ps1`: repeatable recovery test.
-- Tests: `tests/unit/test_recovery.py`.
+- `scripts/Test-Recovery.ps1`: repeatable recovery test (`-DownloadTest` adds the interrupted-download scenario).
+- `open_pilot_download_worker/src/main.py`: stop retrying after a successful download (was 3x);
+  resume interrupted downloads once, keeping finished segments.
+- `open_pilot_upload_worker/src/main.py`: resume interrupted uploads (skipping frames already
+  uploaded) and check input files before uploading.
+- `shared/utilities/recovery.py`: the resume limit and the missing-files check.
+- `backend/api/routers/routes.py` + `frontend/src/components/RetryRouteButton.tsx`: Retry for failed routes.
+- Tests: `tests/unit/test_recovery.py`, `tests/unit/test_open_pilot_download_worker.py`.
 
 ## Known limitations
 
@@ -74,8 +91,8 @@ recognised as "database down"), and a stopped MinIO gave a 500 for images.
 - Recordings openpilot v0.9.8 can't replay (like the night route) still can't be processed;
   the message now says so clearly. Supporting newer recordings would mean upgrading openpilot in
   `open_pilot_download_worker`.
-- A route interrupted by a download-worker restart is marked failed, not retried automatically.
-  Re-queuing it automatically could loop forever if the route itself caused the crash, so it was
-  left as a manual step.
+- Interrupted work is resumed automatically only **once**. If the route itself makes the worker
+  crash, resuming forever would loop, so a second interruption fails it and the user presses Retry.
+- Retry starts the route over from the beginning (it does not keep segments that already uploaded).
 - The CVAT health check runs inside Docker, so it can't see the traefik problem; the startup script
   handles that one instead.

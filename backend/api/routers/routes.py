@@ -7,7 +7,7 @@ from api.dependencies import get_session, get_transactional_session
 from db.enums import RouteStatus
 from db.models.route import Route
 from schemas.route import CreateRouteRequest, RouteResponse
-from services.errors import RouteNotFoundError
+from services.errors import RouteNotFailedError, RouteNotFoundError
 from services.route_service import RouteService
 from utilities.service_builder_utilities import build_delete_service, build_route_service
 
@@ -49,6 +49,30 @@ async def create_route(
         route_id=payload.route_id,
         status=RouteStatus.DOWNLOAD_QUEUE
     )
+
+@routes_router.post("/{route_id:path}/retry", response_model=RouteResponse)
+async def retry_route(
+    route_id: str,
+    session: AsyncSession = Depends(get_transactional_session),
+) -> Route:
+    """Run a failed route through the pipeline again (S4 Ticket 6).
+
+    Replaces "delete the route and import it again": its old segments, images and CVAT
+    imports are removed the same way Delete does, then the route goes back in the download
+    queue. The database changes happen in one transaction.
+    """
+    logger.info("retry route %s", route_id)
+    route_service = build_route_service(session=session)
+    route = await route_service.get_route(route_id=route_id)
+    if route is None:
+        raise RouteNotFoundError(route_id=route_id)
+    if route.status != RouteStatus.FAILED:
+        raise RouteNotFailedError(route_id, str(route.status))
+
+    await build_delete_service(session=session).delete_route(route_id)
+    await session.flush()
+    return await route_service.create_route(route_id=route_id, status=RouteStatus.DOWNLOAD_QUEUE)
+
 
 @routes_router.delete("/{route_id:path}")
 async def delete_route(

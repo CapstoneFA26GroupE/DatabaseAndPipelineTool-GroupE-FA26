@@ -9,6 +9,7 @@ import { SegmentTimeline } from "./SegmentTimeline";
 import { CreateJobRunButton } from "./CreateJobRunButton";
 import { deleteRoute } from "../../api/routes";
 import { FailureReason } from "../FailureReason";
+import { RetryRouteButton } from "../RetryRouteButton";
 import { Link } from "react-router-dom";
 
 const ROUTE_STATUS_COLORS: Record<string, string> = {
@@ -81,9 +82,14 @@ export function RouteDetailHeader({
       </button>
       {(route.downloadError || route.status === "failed") && (
         <p role="alert" style={{ color: "var(--accent-alert)", fontSize: "var(--text-sm)", lineHeight: 1.5 }}>
-          {route.downloadError || "This route failed before detailed errors were recorded. Check the worker logs or retry it."}
-          {" To retry, delete the failed route and import it again after fixing the cause."}
+          {route.downloadError || "This route failed before detailed errors were recorded. Check the worker logs."}
+          {" Fix the cause, then press Retry to run it again."}
         </p>
+      )}
+      {route.status === "failed" && (
+        <div style={{ marginBottom: "var(--space-3)" }}>
+          <RetryRouteButton routeId={route.id} onDark />
+        </div>
       )}
       {route.downloadRetry && route.status === "downloading" && (
         <p role="status" aria-live="polite">

@@ -113,12 +113,16 @@ replace it. Make sure the separator before the log hash is two hyphens `--`; mac
 #### ROUTE_NOT_READY
 Job runs can only be created when the route status is **UPLOADED**.
 **Fix:** wait for the download and upload to finish (the route card shows progress). If the route is
-**FAILED**, read its failure reason, fix the cause, then delete and re-import it.
+**FAILED**, read its failure reason, fix the cause, then press **Retry** on the route.
 
 #### ROUTE_HAS_NO_SEGMENTS
 The route has no segments to process.
 **Fix:** the download may not have finished or every segment failed to download. Open the route to
-see why, then delete and re-import it.
+see why, then press **Retry** on the route.
+
+#### ROUTE_NOT_FAILED
+**Retry** was used on a route that hasn't failed (it is queued, downloading, uploading or uploaded).
+**Fix:** wait for it to finish. To start an uploaded route over, delete it and import it again.
 
 #### ROUTE_DELETE_BLOCKED
 The route can't be deleted while it is busy.
@@ -134,7 +138,7 @@ the download worker (the token is used at build time):
 ```bash
 docker compose up --build -d open_pilot_download_worker
 ```
-Then delete and re-import the route.
+Then press **Retry** on the route.
 
 #### COMMA_ROUTE_NOT_FOUND
 The device exists but has no route with this ID.
@@ -150,6 +154,13 @@ comma.ai could not be reached or returned a server error.
 #### SEGMENT_NOT_FOUND
 The segment doesn't exist for this route.
 **Fix:** segments that failed to download are skipped. Check the segment list on the route page.
+
+#### SEGMENT_DATA_MISSING
+The segment's downloaded files were missing when the upload worker went to upload them: the folder,
+the images, or `logs.json` (deleted, moved, or the disk filled up). The segment is marked failed
+instead of "uploaded" with no images; the message says exactly what was missing.
+**Fix:** press **Retry** on the route to download it again. If it keeps happening, check free disk
+space for Docker.
 
 #### FRAME_NOT_FOUND
 No frames were found for the segment.
@@ -327,7 +338,7 @@ Generic codes used when a more specific one isn't available.
 
 #### ARTIFACT_ALREADY_EXISTS, SEGMENT_ALREADY_EXISTS, SEGMENT_ARTIFACT_ALREADY_EXISTS, FRAME_ALREADY_EXISTS, FRAME_ARTIFACT_ALREADY_EXISTS, JOB_FRAME_ARTIFACT_ALREADY_EXISTS, JOB_RUN_ALREADY_EXISTS, JOB_SEGMENT_RUN_ALREADY_EXISTS
 Internal "duplicate record" errors raised by the workers, usually after a crash part-way through.
-**Fix:** delete and re-import the route (or delete and re-queue the job run). Report it if it repeats.
+**Fix:** press **Retry** on the route (or delete and re-queue the job run). Report it if it repeats.
 
 ---
 
@@ -337,13 +348,16 @@ These come from the background workers and are shown on the item and on the Acti
 
 | Reason starts with | Meaning | Fix |
 |---|---|---|
-| `The <worker> restarted while ...` | The worker stopped (crash, rebuild, `docker compose restart`) during the work, so it was marked failed on startup. | Retry: delete and re-import the route, queue a new job run, or *Retry* the export. If the worker keeps restarting, check its logs for crashes or out-of-memory errors. |
+| `The download was interrupted 2 times ...` / `The upload was interrupted twice ...` | A worker stopped (crash, rebuild, `docker compose restart`) in the middle of a download or upload. The first time, the work **resumes by itself** (finished segments and frames are kept); this message means it was interrupted again after resuming. | Check the worker's logs for crashes or out-of-memory errors, then press **Retry** on the route. |
+| `The upload was interrupted and the downloaded files are now missing ...` | The upload worker restarted and the segment's downloaded files were gone, so it couldn't resume. | Press **Retry** on the route. |
+| `Segment N: downloaded files are missing (...)` | `SEGMENT_DATA_MISSING`: see above. | Press **Retry** on the route. |
+| `The <worker> restarted while ...` | A job run, CVAT import or export was interrupted by a worker restart. | Queue a new job run or *Retry* the export. If the worker keeps restarting, check its logs for crashes or out-of-memory errors. |
 | `N of M segments failed ...` | Some segments failed; the first error is included. Amber means the rest succeeded. | Open the failed segments to see each reason. |
 | `N of M segments failed to download` | Some segments could not be extracted from comma.ai. | See the segment's reason; usually a replay/extraction error, below. |
 | `openpilot's replay tool crashed while reading this recording` | openpilot's replay aborted (exit 134) while reading the recording's logs, most likely because it was recorded with a newer openpilot version than the pipeline's v0.9.8. Seen with MiLa's night route `2d316dc7e5754b05/00000003--abd4d49a2a`. | Retrying won't help. Use a route from a supported device, or report the route ID to the project team. |
 | `RuntimeError: extraction exited with code ...` / `replay exited early ...` | openpilot could not replay or extract the segment. | Check `docker compose logs open_pilot_download_worker`. The segment may be incomplete on comma.ai; re-import later. |
 | `route processing exceeded timeout` | Extraction took longer than `ROUTE_PROCESS_TIMEOUT_SECONDS`. | Increase the timeout or retry. |
-| `Route ... has no file_path` | The upload worker can't find the downloaded files. | Delete and re-import the route. |
+| `Route ... has no file_path` | The upload worker can't find the downloaded files. | Press **Retry** on the route. |
 | `Failed while loading into CVAT: ...` / `Failed while removing from CVAT: ...` | The CVAT import worker failed; the reason follows. | Usually `CVAT_UNAVAILABLE`: see above. |
 | Ends with *How to fix: Check that the postgres container is running* | A database error. | `docker compose ps postgres`; restart it if needed. |
 | Ends with *How to fix: The disk is full* | No space left. | Free space (`docker system prune`, clear `./data` and `./data_exports`). |
