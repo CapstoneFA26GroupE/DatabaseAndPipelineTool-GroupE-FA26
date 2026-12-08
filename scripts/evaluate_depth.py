@@ -45,8 +45,10 @@ from utilities.depth_evaluation import (  # noqa: E402
     FrameRef,
     colorize,
     cross_camera_ratio,
+    fill_speed_gaps,
     focal_for,
     frame_stats,
+    key_findings,
     pick_clips,
     problems_for,
     road_plane_fit,
@@ -192,6 +194,12 @@ def run(args: argparse.Namespace) -> Path | None:
         if not frames[FRONT]:
             sys.exit("This route has no front camera frames yet. Wait for the upload to finish.")
         speeds = load_speeds(session, storage, args.route_id, {k[0] for k in frames[FRONT]}, work)
+        # logs.json only has a speed every 2-3 frames, so frames in between borrow it from their neighbours
+        for segment_id in {k[0] for k in frames[FRONT]}:
+            ids = [k[1] for k in frames[FRONT] if k[0] == segment_id]
+            known = {fid: v for (seg, fid), v in speeds.items() if seg == segment_id}
+            for fid, value in fill_speed_gaps(known, ids).items():
+                speeds[(segment_id, fid)] = value
         logger.info("Route %s: %d front frames, %d wide frames, speed known for %d frames",
                     args.route_id, len(frames[FRONT]), len(frames.get(WIDE, {})), len(speeds))
 
@@ -275,11 +283,18 @@ def run(args: argparse.Namespace) -> Path | None:
                     log_record(done, total, item)
                 previous = result
 
+        # this block re-checks every frame against the route's typical scale (the shared bias goes in the key findings)
+        heights = [r["implied_camera_height_m"] for r in records if r.get("implied_camera_height_m")]
+        typical = float(np.median(heights)) if heights else None
+        for record in records:
+            if not record.get("error"):
+                record["problems"] = problems_for(record, typical)
+
         out_dir = Path(args.out) / f"{safe_name(args.route_id)}_{datetime.now(timezone.utc):%Y%m%d_%H%M%S}"
         out_dir.mkdir(parents=True, exist_ok=True)
         settings = EvaluationSettings(camera_height_m=args.camera_height, clips_per_scenario=args.clips_per_scenario,
                                       clip_length=args.clip_length, process_res=args.process_res)
-        write_reports(out_dir, args, settings, records, pictures, available, device)
+        write_reports(out_dir, args, settings, records, pictures, available, device, len(frames[FRONT]))
         logger.info("Report written to %s", out_dir)
         return out_dir
 
@@ -341,6 +356,8 @@ METRIC_NOTES = [
      "bottom of the image). Low values mean a car or object blocks the view, or the depth is broken."),
     ("Road flatness error", "How far the road depth is from a flat plane. Small is good; big means a lumpy or tilted road surface in the depth."),
     ("Flicker (road)", "How much the road depth changes between frames 50 ms apart. The road should barely change."),
+    ("Problem frames", "Frames whose depth looks wrong on its own: scale more than 15% off the route's typical frame, "
+     "no road plane, a lumpy road, flicker or few usable pixels. The model's overall scale bias is in the key findings."),
     ("Front vs wide", "How far apart the front and wide cameras' depths are for the same points (exp of the median log ratio, shown as %)."),
     ("Usable pixels", "Share of pixels with a valid depth (not predicted sky, not invalid)."),
     ("95th pct depth", "Far range of the depth map in meters."),
@@ -363,7 +380,7 @@ def display_row(row, key):
     return [row[key]] + cells
 
 
-def write_reports(out_dir, args, settings, records, pictures, available, device):
+def write_reports(out_dir, args, settings, records, pictures, available, device, route_front_frames=0):
     front = [r for r in records if r["camera"] == FRONT]
     summaries = {
         "by_scenario": summarize(front, "scenario"),
@@ -376,8 +393,10 @@ def write_reports(out_dir, args, settings, records, pictures, available, device)
         "route_id": args.route_id, "created_at": datetime.now(timezone.utc).isoformat(), "device": device,
         "model": "depth-anything/DA3METRIC-LARGE", "process_res": args.process_res,
         "camera_height_m": args.camera_height, "scenarios_in_route": available,
-        "frames_evaluated": len(records), "settings": settings.__dict__,
+        "frames_evaluated": len(records), "route_front_frames": route_front_frames, "settings": settings.__dict__,
     }
+    findings = key_findings(records, args.camera_height, route_front_frames)
+    meta["key_findings"] = findings
     (out_dir / "results.json").write_text(json.dumps({"meta": meta, "summaries": summaries, "records": records},
                                                      indent=2, default=str), encoding="utf-8")
 
@@ -396,7 +415,8 @@ def write_reports(out_dir, args, settings, records, pictures, available, device)
     lines = [f"# Depth accuracy evaluation · {args.route_id}", "",
              f"Model DA3METRIC-LARGE at {args.process_res}px on {device} · camera height {args.camera_height} m · "
              f"{len(records)} frames · {meta['created_at'][:19]} UTC", "",
-             f"Scenarios found in this route: {', '.join(available)}", ""]
+             f"Scenarios found in this route: {', '.join(available)}", "", "## Key findings", ""]
+    lines += [f"- {f}" for f in findings] + [""]
     for name, key, title in titles:
         lines += [f"## {title}", "", "| " + " | ".join(header) + " |", "|" + "---|" * len(header)]
         lines += ["| " + " | ".join(display_row(row, key)) + " |" for row in summaries[name]]
@@ -440,12 +460,13 @@ th:first-child,td:first-child{{text-align:left}} th{{background:#f4f4f4}}
 .grid{{display:grid;grid-template-columns:repeat(auto-fill,minmax(520px,1fr));gap:14px}}
 figure{{margin:0;border:1px solid #ddd}} figure img{{width:100%;display:block}}
 figcaption{{padding:8px;font-size:13px;display:flex;flex-direction:column;gap:3px}} figcaption ul{{margin:4px 0 0 18px;padding:0}}
-.legend{{font-size:12px;color:#555}}
+.legend{{font-size:12px;color:#555}} .findings li{{margin:6px 0;line-height:1.4}}
 </style></head><body>
 <h1>Depth accuracy evaluation</h1>
 <p class=meta>{html.escape(args.route_id)} · DA3METRIC-LARGE at {args.process_res}px on {html.escape(device)} ·
 camera height {args.camera_height} m · {len(records)} frames · {meta['created_at'][:19]} UTC</p>
 <p class=meta>Scenarios found in this route: {html.escape(', '.join(available))}</p>
+<h2>Key findings</h2><ul class=findings>{''.join(f"<li>{html.escape(f)}</li>" for f in findings)}</ul>
 {''.join(table(*t) for t in titles)}
 <h2>What the columns mean</h2><ul>{notes}</ul>
 <h2>Problem frames ({len(problem_records)})</h2>

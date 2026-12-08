@@ -31,7 +31,8 @@ DEFAULT_CAMERA_HEIGHT_M = 1.22
 ROAD_REGION = (0.62, 0.92, 0.38, 0.62)
 
 # limits used to flag a frame as a problem case in the report
-SCALE_ERROR_LIMIT = 0.25  # model distances more than 25% too near/far
+SCALE_ERROR_LIMIT = 0.25  # model distances more than 25% too near/far (route-wide, shown in the key findings)
+SCALE_SPREAD_LIMIT = 0.15  # one frame's scale more than 15% away from the route's typical scale
 ROAD_RESIDUAL_LIMIT = 0.10  # road depth more than 10% away from a flat plane
 FLICKER_LIMIT = 0.08  # road depth changing more than 8% between frames 50 ms apart
 CROSS_CAMERA_LIMIT = 0.25  # front and wide camera depths more than 25% apart
@@ -257,26 +258,113 @@ def pick_clips(frames: Iterable[FrameRef], clips_per_scenario: int, clip_length:
 
 # ─── report helpers ──────────────────────────────────────────────────────────
 
-def problems_for(record: dict[str, Any]) -> list[str]:
-    # this lists what looks wrong with one evaluated frame, using the limits above
+def problems_for(record: dict[str, Any], typical_height_m: float | None = None) -> list[str]:
+    # this lists what looks wrong with one evaluated frame. a scale error that every frame shares (the
+    # model's overall bias) is reported once in the key findings; here a frame is only flagged when its
+    # scale differs from the route's typical scale, i.e. when the model is inconsistent
     issues = []
     if record.get("valid_fraction") is not None and record["valid_fraction"] < VALID_LIMIT:
         issues.append(f"only {record['valid_fraction']:.0%} of pixels usable")
     if record.get("road_fit_ok") is False:
         issues.append(f"no road plane: {record.get('road_fit_reason')}")
-    error = record.get("scale_error")
-    if error is not None and abs(error) > SCALE_ERROR_LIMIT:
-        issues.append(f"distances {abs(error):.0%} too {'far' if error > 0 else 'near'}")
+    height = record.get("implied_camera_height_m")
+    if height and typical_height_m:
+        spread = height / typical_height_m - 1.0
+        if abs(spread) > SCALE_SPREAD_LIMIT:
+            issues.append(f"distances {abs(spread):.0%} {'farther' if spread > 0 else 'nearer'} than in this route's "
+                          f"typical frame (implied camera height {height:.2f} m vs {typical_height_m:.2f} m)")
     residual = record.get("road_residual")
     if residual is not None and residual > ROAD_RESIDUAL_LIMIT:
         issues.append(f"road not flat ({residual:.0%} off a plane)")
     change = record.get("road_change")
     if change is not None and change > FLICKER_LIMIT:
         issues.append(f"road depth flickers {change:.0%} from the previous frame")
-    disagreement = record.get("cross_camera_disagreement")
-    if disagreement is not None and disagreement > math.log(1 + CROSS_CAMERA_LIMIT):
-        issues.append(f"front and wide cameras disagree by {math.exp(disagreement) - 1:.0%}")
     return issues
+
+
+def fill_speed_gaps(speeds: dict[int, float], frame_ids: Iterable[int], max_gap_frames: int = 10) -> dict[int, float]:
+    # this gives frames without their own speed reading the speed interpolated from the readings around
+    # them (logs.json has a reading only every 2-3 camera frames), when those are at most max_gap_frames apart
+    known = sorted(speeds)
+    filled = dict(speeds)
+    if not known:
+        return filled
+    import bisect
+    for fid in frame_ids:
+        if fid in filled:
+            continue
+        i = bisect.bisect_left(known, fid)
+        before = known[i - 1] if i > 0 else None
+        after = known[i] if i < len(known) else None
+        if before is not None and after is not None and after - before <= max_gap_frames:
+            t = (fid - before) / (after - before)
+            filled[fid] = speeds[before] + t * (speeds[after] - speeds[before])
+        else:
+            near = [k for k in (before, after) if k is not None and abs(k - fid) * 2 <= max_gap_frames]
+            if near:
+                filled[fid] = speeds[min(near, key=lambda k: abs(k - fid))]
+    return filled
+
+
+def key_findings(records: list[dict[str, Any]], camera_height_m: float, route_front_frames: int = 0) -> list[str]:
+    # this writes the short plain-language summary shown at the top of the report
+    front = [r for r in records if r.get("camera") == "front_regular" and not r.get("error")]
+    wide = [r for r in records if r.get("camera") == "front_wide" and not r.get("error")]
+    findings: list[str] = []
+    heights = [r["implied_camera_height_m"] for r in front if r.get("implied_camera_height_m")]
+    if heights:
+        p10, p50, p90 = np.percentile(heights, [10, 50, 90])
+        bias = p50 / camera_height_m - 1
+        findings.append(
+            f"Scale: the front camera's road depth implies a camera {p50:.2f} m above the road (most frames "
+            f"{p10:.2f}–{p90:.2f} m). If the camera is really {camera_height_m:.2f} m high, distances are about "
+            f"{abs(bias):.0%} too {'far' if bias > 0 else 'near'}"
+            + (" (within the 25% limit)." if abs(bias) <= SCALE_ERROR_LIMIT else ". Measure the real mount height to confirm."))
+        by_scenario: dict[str, list[float]] = {}
+        for r in front:
+            if r.get("implied_camera_height_m"):
+                by_scenario.setdefault(r["scenario"], []).append(r["implied_camera_height_m"])
+        medians = {k: float(np.median(v)) for k, v in by_scenario.items() if len(v) >= 2}
+        if len(medians) >= 2:
+            low, high = min(medians, key=medians.get), max(medians, key=medians.get)
+            findings.append(
+                f"Consistency: the scale changes by scene by up to {medians[high] / medians[low] - 1:.0%} "
+                f"(highest in \u201c{high}\u201d, lowest in \u201c{low}\u201d). The car's height does not change, "
+                f"so this is the model being inconsistent.")
+    changes = [r["road_change"] for r in front if r.get("road_change") is not None]
+    residuals = [r["road_residual"] for r in front if r.get("road_residual") is not None]
+    if changes or residuals:
+        parts = []
+        if changes:
+            parts.append(f"road depth changes {np.median(changes):.1%} between frames 50 ms apart "
+                         f"(worst {max(changes):.1%})")
+        if residuals:
+            parts.append(f"the road is {np.median(residuals):.1%} away from a flat plane")
+        findings.append("Stability: " + " and ".join(parts) + ". Good: the depth is smooth and steady.")
+    disagreements = [r["cross_camera_disagreement"] for r in front if r.get("cross_camera_disagreement") is not None]
+    ratios = [r["wide_over_front"] for r in front if r.get("wide_over_front")]
+    if ratios:
+        ratio = float(np.median(ratios))
+        findings.append(
+            f"Wide camera: for the same points its depth is {ratio:.2f}× the front camera's "
+            f"(typical disagreement {math.exp(float(np.median(disagreements))) - 1:.0%}). The fisheye lens and the "
+            f"dashboard filling the lower image make wide-camera depth unreliable as is.")
+    elif wide:
+        findings.append("Wide camera: evaluated, but could not be compared with the front camera.")
+    lights = sorted({r.get("light") for r in front})
+    night = sum(1 for r in front if r.get("light") == "night")
+    if night < 6:
+        findings.append(
+            f"Coverage: {night} night frame(s) in this route (lighting found: {', '.join(lights)}). "
+            f"Night driving needs a night route before day/night can be compared.")
+    seconds = [r["seconds"] for r in records if r.get("seconds")]
+    if seconds:
+        s = float(np.median(seconds))
+        text = f"Speed: {s:.1f} s per frame on this machine"
+        if route_front_frames:
+            text += f", so a depth job over this route's {route_front_frames:,} front frames takes about {s * route_front_frames / 3600:.1f} h per camera"
+        findings.append(text + ".")
+    return findings
 
 
 def _median(values: Iterable[float | None]) -> float | None:

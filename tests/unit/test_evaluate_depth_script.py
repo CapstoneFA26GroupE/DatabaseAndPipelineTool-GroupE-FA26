@@ -134,8 +134,12 @@ def test_bad_depth_is_flagged_and_listed(database, tmp_path, monkeypatch):
     out = script.run(script.parse_args([ROUTE, "--out", str(tmp_path / "out"), "--no-wide", "--max-frames", "6"]))
     records = json.loads((out / "results.json").read_text())["records"]
     assert len(records) == 6 and all(r["camera"] == "front_regular" for r in records)
-    assert all("distances 60% too far" in r["problems"] for r in records)
-    assert "Problem frames (6)" in (out / "report.html").read_text()
+    # every frame is 60% too far: that is one route-wide finding, not six problem frames
+    assert all(r["problems"] == [] for r in records)
+    findings = json.loads((out / "results.json").read_text())["meta"]["key_findings"]
+    assert any("about 60% too far" in f for f in findings)
+    page = (out / "report.html").read_text()
+    assert "Key findings" in page and "about 60% too far" in page and "Problem frames (0)" in page
 
 
 def test_listing_routes_when_no_route_is_given(database, monkeypatch, capsys):

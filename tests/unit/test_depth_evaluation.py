@@ -8,8 +8,10 @@ from utilities.depth_evaluation import (
     FrameRef,
     colorize,
     cross_camera_ratio,
+    fill_speed_gaps,
     focal_for,
     frame_stats,
+    key_findings,
     pick_clips,
     problems_for,
     road_plane_fit,
@@ -140,15 +142,40 @@ def test_pick_clips_spreads_consecutive_frames_over_each_scenario():
 
 
 def test_problems_and_summary():
-    good = {"scenario": "a", "valid_fraction": 0.9, "road_fit_ok": True, "scale_error": 0.05,
-            "road_residual": 0.03, "road_change": 0.01, "cross_camera_disagreement": 0.05}
-    bad = {"scenario": "a", "valid_fraction": 0.3, "road_fit_ok": True, "scale_error": -0.4,
-           "road_residual": 0.2, "road_change": 0.2, "cross_camera_disagreement": math.log(1.6)}
-    assert problems_for(good) == []
-    issues = problems_for(bad)
-    assert len(issues) == 5 and "40% too near" in issues[1] and "60%" in issues[-1]
-    good["problems"], bad["problems"] = problems_for(good), issues
+    good = {"scenario": "a", "valid_fraction": 0.9, "road_fit_ok": True, "scale_error": 0.5,
+            "implied_camera_height_m": 1.83, "road_residual": 0.03, "road_change": 0.01}
+    bad = {"scenario": "a", "valid_fraction": 0.3, "road_fit_ok": True, "scale_error": 1.0,
+           "implied_camera_height_m": 2.44, "road_residual": 0.2, "road_change": 0.2}
+    # a bias every frame shares is not a per-frame problem; only being far from the route's typical scale is
+    assert problems_for(good, typical_height_m=1.83) == []
+    issues = problems_for(bad, typical_height_m=1.83)
+    assert len(issues) == 4 and "33% farther than in this route's typical frame" in issues[1]
+    assert problems_for(bad) == [i for i in issues if "typical" not in i]  # without a typical scale, no scale flag
+    good["problems"], bad["problems"] = problems_for(good, 1.83), issues
     row = summarize([good, bad], "scenario")[0]
     assert row["frames"] == 2 and row["frames_with_problems"] == 1
-    assert row["median_abs_scale_error"] == pytest.approx(0.225)
+    assert row["median_abs_scale_error"] == pytest.approx(0.75)
     assert row["road_fit_rate"] == 1.0
+
+
+def test_speed_gaps_are_filled_from_neighbouring_frames():
+    filled = fill_speed_gaps({10: 4.0, 13: 7.0, 40: 1.0}, [9, 10, 11, 12, 13, 14, 25, 41, 60])
+    assert filled[11] == pytest.approx(5.0) and filled[12] == pytest.approx(6.0)
+    assert filled[9] == 4.0 and filled[14] == 7.0 and filled[41] == 1.0
+    assert 25 not in filled and 60 not in filled  # too far from any reading
+    assert fill_speed_gaps({}, [1, 2]) == {}
+
+
+def test_key_findings_summarize_bias_consistency_wide_camera_and_coverage():
+    def front(scenario, height, change=0.01, wide=None):
+        return {"camera": "front_regular", "scenario": scenario, "light": "day", "implied_camera_height_m": height,
+                "road_change": change, "road_residual": 0.003, "seconds": 3.0,
+                "wide_over_front": wide, "cross_camera_disagreement": None if wide is None else abs(math.log(wide))}
+    records = [front("open road", 1.80, wide=0.4), front("open road", 1.84), front("intersection", 2.20, 0.03),
+               front("intersection", 2.30, wide=0.5), {"camera": "front_wide", "seconds": 3.0}]
+    text = " ".join(key_findings(records, 1.22, route_front_frames=11014))
+    assert "implies a camera 2.02 m above the road" in text and "about 66% too far" in text
+    assert "up to 24%" in text and "highest in \u201cintersection\u201d" in text
+    assert "0.45× the front camera's" in text
+    assert "0 night frame(s)" in text
+    assert "about 9.2 h per camera" in text
