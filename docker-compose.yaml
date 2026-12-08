@@ -145,6 +145,26 @@ services:
     depends_on:
       - postgres
 
+  # depth accuracy evaluation (CS4273_S4_Ticket 2). only runs when asked for:
+  #   docker compose --profile tools run --rm depth_eval                 lists uploaded routes
+  #   docker compose --profile tools run --rm depth_eval "<route id>"    writes a report to ./depth_eval_output
+  # uses the same image steps as cvat_worker (it needs depth anything 3) but not cvat, so it works without cvat running
+  depth_eval:
+    profiles: ["tools"]
+    build:
+      context: .
+      dockerfile: cvat_worker/Dockerfile
+    environment:
+      <<: *python-service-env
+    entrypoint: ["python", "/app/scripts/evaluate_depth.py"]
+    volumes:
+      - ./scripts:/app/scripts:ro
+      - ./depth_eval_output:/app/depth_eval_output
+      - mila_model_cache:/root/.cache/huggingface
+    depends_on:
+      - postgres
+      - minio
+
   minio_initializer:
     build:
       context: .

@@ -25,3 +25,6 @@ dist/
 
 !openpilot_service/lib/openpilot/
 !shared/minio/
+
+# depth accuracy evaluation reports (scripts/evaluate_depth.py)
+depth_eval_output/
