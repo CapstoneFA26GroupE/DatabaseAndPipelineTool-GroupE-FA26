@@ -130,6 +130,8 @@ default; on a CPU expect several seconds per frame. `depth_eval` builds from the
 Dockerfile but does not need CVAT running. The checks are in `shared/utilities/depth_evaluation.py`
 and are unit-tested in `tests/unit/test_depth_evaluation.py` and `tests/unit/test_evaluate_depth_script.py`.
 
+Results on MiLa footage and recommended improvements: [docs/DEPTH_EVALUATION.md](../docs/DEPTH_EVALUATION.md).
+
 Limits of these checks: the road check assumes the road in front of the car is flat and visible (a car
 right ahead or a hill makes it fail, and the report says so instead of guessing); the camera height
 is an assumption unless measured; front-vs-wide ignores the few centimetres between the lenses.
