@@ -279,6 +279,27 @@ An unknown label was sent to the API.
 | "Camera check skipped" warning | The detection model could not load (e.g. no internet for the first download) | Labels still use map data. Fix the model download, then **Re-run**. Set `INTERSECTION_CAMERA_CHECK: "false"` to turn the camera check off |
 | A label looks wrong | GPS drift near parallel roads or overpasses, or missing/incorrect OpenStreetMap data | Each label shows its reason and confidence on the segment page; tune `INTERSECTION_RADIUS_M` (default 30 m) or fix the map at openstreetmap.org, then **Re-run** |
 
+### Depth evaluation
+
+The **Depth quality** panel on a route page runs an accuracy check of the depth model on that route
+(`depth_eval_worker`, see `docs/DEPTH_EVALUATION.md`).
+
+#### DEPTH_EVALUATION_RUNNING
+*Evaluate depth* was clicked while an evaluation for that route is already queued or running.
+**Fix:** wait for it to finish (usually 5–10 minutes on a CPU), then run it again if needed.
+
+#### DEPTH_EVALUATION_NOT_READY
+The route is not fully uploaded yet, or the full report was opened before any evaluation finished.
+**Fix:** wait until the route shows *Uploaded*, click *Evaluate depth*, and open the report once the panel
+shows *Done*.
+
+#### DEPTH_EVALUATION_FAILED
+The evaluation stopped with an error; the panel shows its last message.
+**Fix:** check `docker compose logs depth_eval_worker`. The first run downloads the model (about 1.5 GB, needs
+internet), each run needs about 4 GB of free memory, and MinIO and Postgres must be running. Then click
+*Evaluate depth* again. If the panel stays *Queued*, check that `depth_eval_worker` is running
+(`docker compose ps`).
+
 ### Audit log
 
 #### INVALID_AUDIT_FILTER

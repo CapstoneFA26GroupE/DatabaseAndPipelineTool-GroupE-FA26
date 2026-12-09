@@ -13,6 +13,10 @@
 #   docker compose --profile tools run --rm depth_eval "<route id>"         evaluates one route
 #   docker compose --profile tools run --rm depth_eval "<route id>" --max-frames 30 --no-wide
 # results land in ./depth_eval_output/<route>_<time>/ on your computer
+#
+# with --worker it runs as depth_eval_worker instead: it waits for evaluations queued from the route page
+# (Evaluate depth in the dashboard), runs each one in its own process (so the model's memory is freed
+# afterwards), stores the summary on the route and uploads the full report to minio (CS4273_S4_Ticket 10)
 from __future__ import annotations
 
 import argparse
@@ -23,6 +27,8 @@ import io
 import json
 import logging
 import math
+import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -79,6 +85,7 @@ def parse_args(argv=None) -> argparse.Namespace:
     parser.add_argument("--device", choices=["auto", "cpu", "cuda"], default="auto")
     parser.add_argument("--examples", type=int, default=8, help="problem frames shown with pictures (default 8)")
     parser.add_argument("--out", default="/app/depth_eval_output", help="folder for the report")
+    parser.add_argument("--worker", action="store_true", help="run as depth_eval_worker: evaluate routes queued from the dashboard")
     return parser.parse_args(argv)
 
 
@@ -477,5 +484,113 @@ camera height {args.camera_height} m · {len(records)} frames · {meta['created_
     (out_dir / "report.html").write_text(page, encoding="utf-8")
 
 
+# ─── worker mode (dashboard) ─────────────────────────────────────────────────
+
+WORKER_POLL_SECONDS = 5
+
+
+def _set_evaluation(session: Session, route_id: str, **changes) -> dict:
+    # this updates the evaluation entry in a route's meta and commits
+    from utilities.depth_evaluation_state import META_KEY
+    route = session.get(Route, route_id)
+    if route is None:
+        return {}
+    meta = dict(route.meta or {})
+    info = {**(meta.get(META_KEY) or {}), **changes}
+    meta[META_KEY] = info
+    route.meta = meta
+    session.commit()
+    return info
+
+
+def next_queued_route(session: Session) -> tuple[str, dict] | None:
+    # this returns the route whose evaluation has been waiting longest, or None
+    from utilities.depth_evaluation_state import META_KEY, STATUS_PENDING
+    queued = []
+    for route in session.scalars(select(Route)).all():
+        info = (route.meta or {}).get(META_KEY) or {}
+        if info.get("status") == STATUS_PENDING:
+            queued.append((info.get("requested_at") or "", route.route_id, dict(info)))
+    session.rollback()
+    if not queued:
+        return None
+    _, route_id, info = min(queued)
+    return route_id, info
+
+
+def evaluate_queued_route(engine, storage, route_id: str, info: dict, args: argparse.Namespace) -> None:
+    # this runs one queued evaluation in a child process and stores its summary and report
+    from services.errors import DepthEvaluationFailedError
+    from utilities.depth_evaluation_state import (
+        DEFAULT_MAX_FRAMES, STATUS_DONE, STATUS_FAILED, STATUS_RUNNING, now_iso, report_object_key, summary_from_results,
+    )
+    from utilities.error_utilities import describe_exception
+
+    with Session(engine) as session:
+        _set_evaluation(session, route_id, status=STATUS_RUNNING, started_at=now_iso(), finished_at=None)
+    out_root = Path(tempfile.mkdtemp(prefix="depth_eval_job_"))
+    command = [sys.executable, str(Path(__file__).resolve()), route_id, "--out", str(out_root),
+               "--max-frames", str(int(info.get("max_frames") or DEFAULT_MAX_FRAMES)),
+               "--device", args.device, "--process-res", str(args.process_res),
+               "--camera-height", str(args.camera_height)]
+    logger.info("Evaluating depth for route %s", route_id)
+    tail: list[str] = []
+    try:
+        # the child's log is passed through to this worker's log, and its last lines are kept for the error message
+        with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as child:
+            for line in child.stdout:
+                sys.stdout.write(line)
+                tail = (tail + [line.rstrip()])[-20:]
+            code = child.wait()
+        results_files = sorted(out_root.glob("*/results.json"))
+        if code != 0 or not results_files:
+            reason = next((l for l in reversed(tail) if l.strip() and not l.startswith(" ")), f"exit code {code}")
+            raise DepthEvaluationFailedError(route_id, reason[-400:])
+        results = json.loads(results_files[-1].read_text(encoding="utf-8"))
+        report = results_files[-1].parent / "report.html"
+        key = report_object_key(route_id)
+        storage.minio_client.fput_object(storage.bucket_name, key, str(report), content_type="text/html; charset=utf-8")
+        with Session(engine) as session:
+            _set_evaluation(session, route_id, status=STATUS_DONE, finished_at=now_iso(), error=None, error_code=None,
+                            report_object_key=key, **summary_from_results(results))
+        logger.info("Depth evaluation for route %s finished", route_id)
+    except Exception as e:
+        logger.exception("Depth evaluation for route %s failed", route_id)
+        from services.errors import PipelineError
+        error = e if isinstance(e, PipelineError) else DepthEvaluationFailedError(route_id, f"{type(e).__name__}: {e}")
+        with Session(engine) as session:
+            _set_evaluation(session, route_id, status=STATUS_FAILED, finished_at=now_iso(),
+                            error=describe_exception(error), error_code=getattr(error, "code", None))
+    finally:
+        shutil.rmtree(out_root, ignore_errors=True)
+
+
+def run_worker(args: argparse.Namespace) -> None:
+    # this waits for evaluations queued from the dashboard and runs them one at a time
+    from services.minio_service import MinioService
+    from utilities.depth_evaluation_state import META_KEY, STATUS_PENDING, STATUS_RUNNING
+
+    engine = create_engine(build_database_url(), pool_pre_ping=True)
+    storage = MinioService()
+    with Session(engine) as session:
+        # an evaluation that was running when the worker stopped is queued again
+        for route in session.scalars(select(Route)).all():
+            if ((route.meta or {}).get(META_KEY) or {}).get("status") == STATUS_RUNNING:
+                logger.warning("Re-queueing interrupted depth evaluation for route %s", route.route_id)
+                _set_evaluation(session, route.route_id, status=STATUS_PENDING)
+    logger.info("Ready: waiting for depth evaluations queued from the dashboard")
+    while True:
+        with Session(engine) as session:
+            queued = next_queued_route(session)
+        if queued is None:
+            time.sleep(WORKER_POLL_SECONDS)
+            continue
+        evaluate_queued_route(engine, storage, *queued, args)
+
+
 if __name__ == "__main__":
-    run(parse_args())
+    arguments = parse_args()
+    if arguments.worker:
+        run_worker(arguments)
+    else:
+        run(arguments)

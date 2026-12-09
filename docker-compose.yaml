@@ -167,6 +167,23 @@ services:
       - postgres
       - minio
 
+  # runs depth evaluations queued from the route page's Depth quality panel (CS4273_S4_Ticket 10).
+  # idle it only polls the database; each evaluation runs in its own process and frees the model afterwards
+  depth_eval_worker:
+    build:
+      context: .
+      dockerfile: cvat_worker/Dockerfile
+    environment:
+      <<: *python-service-env
+    command: ["python", "/app/scripts/evaluate_depth.py", "--worker"]
+    volumes:
+      - ./scripts:/app/scripts:ro
+      - ./shared:/app/shared:ro
+      - mila_model_cache:/root/.cache/huggingface
+    depends_on:
+      - postgres
+      - minio
+
   minio_initializer:
     build:
       context: .

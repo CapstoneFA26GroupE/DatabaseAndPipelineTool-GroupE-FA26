@@ -596,3 +596,36 @@ class IntersectionsBusyError(ConflictError):
 
     def __init__(self, route_id: str) -> None:
         super().__init__(f"Intersection labeling for route {route_id} is already running", context={"route_id": route_id})
+
+
+class DepthEvaluationBusyError(ConflictError):
+    code = "DEPTH_EVALUATION_RUNNING"
+    hint = "A depth evaluation for this route is already queued or running. Wait for it to finish (a few minutes)."
+
+    def __init__(self, route_id: str) -> None:
+        super().__init__(f"Depth evaluation for route {route_id} is already queued or running", context={"route_id": route_id})
+
+
+class DepthEvaluationNotReadyError(ConflictError):
+    code = "DEPTH_EVALUATION_NOT_READY"
+    hint = (
+        "Depth can only be evaluated once the route is fully uploaded, and a report only exists after an "
+        "evaluation has finished. Wait for the upload, then use Evaluate depth on the route page."
+    )
+
+    def __init__(self, route_id: str, reason: str) -> None:
+        super().__init__(f"Depth evaluation for route {route_id} is not available: {reason}",
+                         context={"route_id": route_id, "reason": reason})
+
+
+class DepthEvaluationFailedError(PipelineError):
+    code = "DEPTH_EVALUATION_FAILED"
+    hint = (
+        "See `docker compose logs depth_eval_worker` for the full error. Common causes: the model download "
+        "(about 1.5 GB) needs internet the first time; the evaluation needs about 4 GB of free memory; MinIO "
+        "or Postgres is not running. Fix the cause, then click Evaluate depth again."
+    )
+
+    def __init__(self, route_id: str, detail: str) -> None:
+        super().__init__(f"Depth evaluation for route {route_id} failed: {detail}",
+                         context={"route_id": route_id})
