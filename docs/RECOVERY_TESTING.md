@@ -21,21 +21,25 @@ the script presses Retry on it, restarts the download worker mid-download and ch
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Test-Recovery.ps1 -DownloadTest
 ```
 
-## Results on the team PC (11/28, `Test-Recovery.ps1`)
-
-All 5 scenarios passed on Windows with Docker Desktop:
+## Results on the team PC (12/8, `Test-Recovery.ps1 -DownloadTest`)
 
 | Scenario | While broken | Recovery |
 |---|---|---|
-| Backend down | no answer; dashboard shows the reconnect banner | answering again 3 s after start |
-| Database down | 503 `DATABASE_UNAVAILABLE` | backend answering 3 s after Postgres starts, no backend restart |
-| CVAT down | health check reports unreachable | CVAT reachable 28 s after start |
-| MinIO down | images 503 `STORAGE_UNAVAILABLE`; rest of the API up | images load again 85 s after start |
+| Backend down | no answer; dashboard shows the reconnect banner | answering again 15 s after start |
+| Database down | 503 `DATABASE_UNAVAILABLE` | backend answering 19 s after Postgres starts, no restart; **all 6 workers running** |
+| CVAT down | health check reports unreachable | CVAT reachable 122 s after start |
+| MinIO down | images 503 `STORAGE_UNAVAILABLE`; rest of the API up | images load again 107 s after start |
 | Invalid route ID | 400 `INVALID_ROUTE_ID` | nothing to recover |
+| Interrupted download (night route `2d316dc7e5754b05/00000003--abd4d49a2a`) | download worker replaced mid-download (18:47) | **resumed by itself** (`Resuming interrupted download`) |
+| Interrupted again (download worker restarted, 18:55) | second interruption | stopped as designed: `Interrupted download failed after automatic resume`, clear message, no endless loop |
 
-The first run on this PC found two real problems, both fixed: a stopped Postgres container gave a
-500 (Docker removes its hostname, so the error said "failed to resolve host", which wasn't
-recognised as "database down"), and a stopped MinIO gave a 500 for images.
+The 12/8 run first found a new problem: stopping Postgres **crashed the download worker and it
+never came back** (no restart policy), leaving routes stuck in "download queue". Fixed with
+`restart: unless-stopped`; the re-run shows all workers back after the outage.
+
+Earlier run (11/28) found two other problems, both fixed: a stopped Postgres gave a 500 (Docker
+removes its hostname, so the error said "failed to resolve host"), and a stopped MinIO gave a 500
+for images.
 
 ## All failures checked
 
