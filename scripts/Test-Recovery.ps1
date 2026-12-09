@@ -72,11 +72,26 @@ function Add-Result {
     Write-Host ("  -> {0}: {1}; {2}" -f $(if ($Pass) { 'PASS' } else { 'FAIL' }), $WhileBroken, $Recovery) -ForegroundColor $color
 }
 
+$Workers = @('open_pilot_download_worker', 'open_pilot_upload_worker', 'dataset_export_worker',
+             'intersection_worker', 'cvat_worker', 'cvat_import_export_worker')
+
+function Get-StoppedWorkers {
+    # Workers whose container is not running (crashed and not restarted)
+    $running = @(& docker compose ps --status running --services 2>$null)
+    return @($Workers | Where-Object { $running -notcontains $_ })
+}
+
 function Test-Healthy { (Get-Api '/routes/' -TimeoutSec 10).Status -eq 200 }
 
 # ── Preflight ────────────────────────────────────────────────────────────────
 Write-Host 'Checking MiLa is running...'
 if (-not (Test-Healthy)) { throw "MiLa's backend is not answering at $Api. Start MiLa first." }
+$alreadyStopped = @(Get-StoppedWorkers)
+if ($alreadyStopped.Count -gt 0) {
+    Write-Host "Starting workers that were not running: $($alreadyStopped -join ', ')" -ForegroundColor Yellow
+    Invoke-Docker (@('compose', 'up', '-d', '--no-build') + $alreadyStopped) | Out-Null
+    Start-Sleep -Seconds 10
+}
 $health = Get-Api '/cvat/health'
 if ($health.Status -eq 200 -and $health.Body.active) { throw 'A job run or CVAT import is in progress. Wait for it to finish, then run this again.' }
 
@@ -96,9 +111,14 @@ Invoke-Docker @('compose', 'stop', 'postgres') | Out-Null
 $broken = Get-Api '/routes/' -TimeoutSec 90
 Invoke-Docker @('compose', 'start', 'postgres') | Out-Null
 $secs = Wait-Until { Test-Healthy }
-Add-Result 'Database down' "status $($broken.Status) $($broken.Code)" `
-    $(if ($null -ne $secs) { "backend answering ${secs}s after database start, no backend restart" } else { 'backend did not recover' }) `
-    ($broken.Status -eq 503 -and $broken.Code -eq 'DATABASE_UNAVAILABLE' -and $null -ne $secs) 'Expected 503 DATABASE_UNAVAILABLE.'
+# The workers lose their database connection too: check every one of them is running again
+$workersBack = Wait-Until { @(Get-StoppedWorkers).Count -eq 0 }
+$stopped = (@(Get-StoppedWorkers) -join ', ')
+$recovery = $(if ($null -ne $secs) { "backend answering ${secs}s after database start, no backend restart; " } else { 'backend did not recover; ' })
+$recovery += $(if ($null -ne $workersBack) { 'all workers running' } else { "workers still stopped: $stopped" })
+Add-Result 'Database down' "status $($broken.Status) $($broken.Code)" $recovery `
+    ($broken.Status -eq 503 -and $broken.Code -eq 'DATABASE_UNAVAILABLE' -and $null -ne $secs -and $null -ne $workersBack) `
+    'Expected 503 DATABASE_UNAVAILABLE, and workers that crash while the database is down restart by themselves.'
 
 # ── 3. CVAT down ─────────────────────────────────────────────────────────────
 Write-Host "`n[3/$total] CVAT server stops"
