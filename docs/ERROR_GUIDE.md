@@ -202,6 +202,14 @@ Only **CANCELLED** job runs can be retried with *Retry*.
 The route still has QUEUED or RUNNING job runs.
 **Fix:** cancel the queued ones, wait for running ones to finish, then try again.
 
+**Job stuck in QUEUED** (orange warning on the job row)
+After 3 minutes in QUEUED with no other job on the route running, the dashboard warns that nothing has
+picked the job up. Jobs are run by `cvat_worker`, so it is usually not running or crashed on startup.
+**Fix:** run `docker compose ps`; if `cvat_worker` is missing or restarting, check
+`docker compose logs cvat_worker --tail 50`, fix the cause and start it with `docker compose up -d cvat_worker`.
+Queued jobs then start on their own. A job waiting behind a long job on another route shows the same
+warning; that one only needs patience. The Depth quality panel warns the same way about `depth_eval_worker`.
+
 #### JOB_SEGMENT_RUN_NOT_FOUND
 The job run has no result for this segment.
 **Fix:** the job may still be running, or the segment failed during the job. Check the job run's
@@ -289,6 +297,27 @@ An unknown label was sent to the API.
 | Many frames are *Unknown* | Those frames have no GPS fix in openpilot's log (common in the first seconds of a drive or in tunnels) | Nothing to fix; they are left out rather than guessed |
 | "Camera check skipped" warning | The detection model could not load (e.g. no internet for the first download) | Labels still use map data. Fix the model download, then **Re-run**. Set `INTERSECTION_CAMERA_CHECK: "false"` to turn the camera check off |
 | A label looks wrong | GPS drift near parallel roads or overpasses, or missing/incorrect OpenStreetMap data | Each label shows its reason and confidence on the segment page; tune `INTERSECTION_RADIUS_M` (default 30 m) or fix the map at openstreetmap.org, then **Re-run** |
+
+### Depth evaluation
+
+The **Depth quality** panel on a route page runs an accuracy check of the depth model on that route
+(`depth_eval_worker`, see `docs/DEPTH_EVALUATION.md`).
+
+#### DEPTH_EVALUATION_RUNNING
+*Evaluate depth* was clicked while an evaluation for that route is already queued or running.
+**Fix:** wait for it to finish (usually 5–10 minutes on a CPU), then run it again if needed.
+
+#### DEPTH_EVALUATION_NOT_READY
+The route is not fully uploaded yet, or the full report was opened before any evaluation finished.
+**Fix:** wait until the route shows *Uploaded*, click *Evaluate depth*, and open the report once the panel
+shows *Done*.
+
+#### DEPTH_EVALUATION_FAILED
+The evaluation stopped with an error; the panel shows its last message.
+**Fix:** check `docker compose logs depth_eval_worker`. The first run downloads the model (about 1.5 GB, needs
+internet), each run needs about 4 GB of free memory, and MinIO and Postgres must be running. Then click
+*Evaluate depth* again. If the panel stays *Queued*, check that `depth_eval_worker` is running
+(`docker compose ps`).
 
 ### Audit log
 

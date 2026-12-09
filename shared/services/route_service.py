@@ -132,3 +132,16 @@ class RouteService:
             raise RouteNotFoundError(route_id)
 
         await self._route_repository.delete(route)
+
+    async def set_depth_evaluation(self, route_id: str, value: dict | None) -> Route:
+        # this stores the depth evaluation status (pending/running/done/failed + summary) in the route's meta
+        route = await self._route_repository.get_by_id(route_id)
+        if route is None:
+            raise RouteNotFoundError(route_id)
+        meta = dict(route.meta or {})
+        if value is None:
+            meta.pop("depth_evaluation", None)
+        else:
+            meta["depth_evaluation"] = value
+        route.meta = meta
+        return await self._route_repository.save(route)

@@ -79,3 +79,8 @@ class Route(Base):
     @property
     def intersections(self) -> dict | None:
         return (self.meta or {}).get("intersections")
+
+    # status and summary of the latest depth accuracy evaluation, kept in meta by depth_eval_worker
+    @property
+    def depth_evaluation(self) -> dict | None:
+        return (self.meta or {}).get("depth_evaluation")

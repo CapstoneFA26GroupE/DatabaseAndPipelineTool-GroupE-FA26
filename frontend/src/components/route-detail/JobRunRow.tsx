@@ -8,6 +8,7 @@ import { ExportJobRunButton } from "./ExportJobRunButton";
 import { DeleteJobRunButton } from "./DeleteJobRunButton";
 import { RequeueJobRunButton } from "./RequeueJobRunButton";
 import { FailureReason } from "../FailureReason";
+import { stuckWarning } from "../../utils/stuckWork";
 
 export function JobRunRow({ jobRun, exportIntersectionTypes }: { jobRun: JobRun; exportIntersectionTypes?: string[] | null }) {
   const color = STATUS_COLOR[jobRun.status as keyof typeof STATUS_COLOR] ?? "var(--text-secondary)";
@@ -28,6 +29,15 @@ export function JobRunRow({ jobRun, exportIntersectionTypes }: { jobRun: JobRun;
     jobDefs.find((definition) => definition.id === run.jobDefId)?.type === "depth")
     .sort((a, b) => (b.finishedAt ?? "").localeCompare(a.finishedAt ?? ""))[0];
   const supportsDepth = jobDefs.find((definition) => definition.id === jobRun.jobDefId)?.type === "object_detection";
+  // a queued job nobody picks up usually means cvat_worker is not running; no warning while another
+  // job on this route is running, since then this one is just waiting its turn
+  const stuck = stuckWarning({
+    queued: jobRun.status === "queued",
+    sinceIso: jobRun.queuedAt,
+    worker: "cvat_worker",
+    what: "job",
+    waitingBehindOther: routeRuns.some((run) => run.status === "running"),
+  });
 
   return (
     <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "var(--space-3)", padding: "calc(var(--space-2) + 1px) var(--space-3)", backgroundColor: "var(--bg-on-inverse-subtle)", border: "1px solid var(--border-on-inverse-faint)" }}>
@@ -54,6 +64,7 @@ export function JobRunRow({ jobRun, exportIntersectionTypes }: { jobRun: JobRun;
         // A succeeded run can still carry a warning, e.g. "2 of 10 segments failed"
         <FailureReason text={jobRun.error} tone={jobRun.status === "failed" ? "alert" : "warning"} dark maxWidth="220px" />
       )}
+      {stuck && <FailureReason text={stuck} tone="warning" dark maxWidth="260px" />}
       {jobRun.status === "cancelled" && (
         <RequeueJobRunButton
           routeId={jobRun.routeId}

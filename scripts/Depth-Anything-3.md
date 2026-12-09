@@ -24,6 +24,15 @@ They are exported through MiLa; the CVAT import action is disabled for depth job
 
 ## Distances in meters require camera calibration
 
+**Default for comma footage (CS4273_S4_Ticket 10):** front camera (`front_regular`) depth is in meters
+without any setup. When a job definition has no calibration for that camera and
+`use_comma_calibration` is `true` (the default), MiLa uses the comma 3/3X road camera calibration from
+openpilot's camera configuration (1928×1208 images, fx = fy = 2648 px). It only applies when the image is
+exactly 1928×1208; other sizes fall back to the rules below. Each `data.json` image entry records
+`calibration_source`: `job_definition`, `comma_default` or `null`. The wide camera gets no default because
+it is a fisheye lens (see `docs/DEPTH_EVALUATION.md`). Set `use_comma_calibration` to `false` to turn the
+default off, or add your own calibration, which always wins.
+
 Without calibration, the job intentionally records `units: focal_normalized`.
 These numbers are NOT meters. To generate estimated metric depth, create a new
 job definition on the Job Definitions page, choose **Pixel Depth**, and give it
@@ -93,6 +102,58 @@ with np.load("depth/00123.npz", allow_pickle=False) as labels:
 Later, object-distance code can aggregate valid pixels inside an object mask or
 box. Boxes include background pixels; object masks generally provide a better
 estimate. Validate against known distances before relying on metric accuracy.
+
+## Evaluating depth accuracy (CS4273_S4_Ticket 2)
+
+`scripts/evaluate_depth.py` checks how good the depth is on an uploaded route. MiLa footage
+has no measured depth (no lidar), so it uses checks that need no ground truth:
+
+| Check | Idea | Good result |
+|---|---|---|
+| Scale error | On a flat road, depth along an image row is fixed by the camera height (`z = f·h / (row − horizon)`). Fitting this to the model's road depth gives the camera height the model implies; comparing it with the real mount height (default 1.22 m) gives how much too far (+) or near (−) all distances are. | close to 0% |
+| Road flatness | How far the road depth is from that flat plane. | a few % |
+| Flicker | Change of the road depth between frames 50 ms apart (the road in front barely moves). | < 8% |
+| Front vs wide | The front and wide cameras look at the same scene from almost the same spot; their depths should agree. | < 25% |
+| Usable pixels / sky | Share of pixels with valid depth, share predicted as sky. | |
+
+Frames are grouped into scenarios from labels the pipeline already has: lighting (day/night tags),
+place (signalized / unsignalized intersection / open road, from the intersection labels) and motion
+(stopped / moving, from the speed in `logs.json`). The script picks short clips of consecutive frames
+from every scenario, spread across the route, so each scenario is compared on equal terms.
+
+Metric depth needs focal lengths. For comma 3/3X footage (1928×1208) the script uses openpilot's
+published values: 2648 px for the front camera and 567 px for the wide camera. The wide camera is a
+fisheye lens; Depth Anything 3 assumes an ordinary (pinhole) lens, so the wide camera's numbers are
+expected to be worse. Pass `--focal-front`, `--focal-wide` and `--camera-height` for other hardware.
+
+**From the dashboard (CS4273_S4_Ticket 10):** open an uploaded route and click **Evaluate depth** in the
+**Depth quality** panel. `depth_eval_worker` runs the same evaluation in the background (about 5–10
+minutes on a CPU) and the panel then shows the key findings, a table by place (distance error, flicker,
+front vs wide, usable pixels, problem frames) and a link to the full report with pictures. **Re-run**
+replaces the results; the previous ones stay visible until the new run finishes. API:
+`POST /depth-evaluation/run?route_id=…`, `GET /depth-evaluation/summary?route_id=…`,
+`GET /depth-evaluation/report?route_id=…`.
+
+**From a terminal** (results are written to your project folder instead):
+
+```bash
+docker compose --profile tools run --rm depth_eval
+docker compose --profile tools run --rm depth_eval "<route id>"
+docker compose --profile tools run --rm depth_eval "<route id>" --max-frames 30 --no-wide
+```
+
+The first command lists uploaded routes. A run writes `report.html` (tables and pictures of the
+worst and best frames), `report.md`, `frames.csv` and `results.json` to
+`depth_eval_output/<route>_<time>/`. It runs about 60 front frames plus one wide frame per clip by
+default; on a CPU expect several seconds per frame. `depth_eval` builds from the `cvat_worker`
+Dockerfile but does not need CVAT running. The checks are in `shared/utilities/depth_evaluation.py`
+and are unit-tested in `tests/unit/test_depth_evaluation.py` and `tests/unit/test_evaluate_depth_script.py`.
+
+Results on MiLa footage and recommended improvements: [docs/DEPTH_EVALUATION.md](../docs/DEPTH_EVALUATION.md).
+
+Limits of these checks: the road check assumes the road in front of the car is flat and visible (a car
+right ahead or a hill makes it fail, and the report says so instead of guessing); the camera height
+is an assumption unless measured; front-vs-wide ignores the few centimetres between the lenses.
 
 ## NVIDIA GPU option
 

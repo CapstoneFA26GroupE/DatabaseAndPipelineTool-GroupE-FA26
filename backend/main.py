@@ -41,6 +41,7 @@ from api.routers.cvat import cvat_router
 from api.routers.audit_logs import audit_logs_router
 from api.routers.time_of_day import time_of_day_router
 from api.routers.intersections import intersections_router
+from api.routers.depth_evaluation import depth_evaluation_router
 
 configure_api_logging()
 logger = logging.getLogger("api")
@@ -196,3 +197,4 @@ app.include_router(router=cvat_router)
 app.include_router(router=audit_logs_router)
 app.include_router(router=time_of_day_router)
 app.include_router(router=intersections_router)
+app.include_router(router=depth_evaluation_router)

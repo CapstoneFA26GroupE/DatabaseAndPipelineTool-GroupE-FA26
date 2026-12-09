@@ -17,7 +17,8 @@ class DepthApiTests(unittest.IsolatedAsyncioTestCase):
     async def test_missing_required_calibration_fails_before_queuing(self):
         definition = SimpleNamespace(type=JobType.DEPTH, config={"require_metric": True})
         definitions = SimpleNamespace(get_job_definition=AsyncMock(return_value=definition))
-        payload = SimpleNamespace(job_def_id=2, route_id="test", camera=CameraType.FRONT_REGULAR)
+        # the wide camera: the front camera now has a built-in comma calibration (S4 Ticket 10)
+        payload = SimpleNamespace(job_def_id=2, route_id="test", camera=CameraType.FRONT_WIDE)
         with patch.object(job_runs, "build_job_definition_service", return_value=definitions):
             with self.assertRaises(HTTPException) as error:
                 await job_runs.create_job_run(payload, AsyncMock())
