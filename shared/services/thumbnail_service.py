@@ -1,7 +1,11 @@
+import asyncio
+
+from urllib3.exceptions import HTTPError as StorageConnectionError
+
 from services.frame_service import FrameService
 from repositories.segment_repository import SegmentRepository
 from services.minio_service import MinioService
-from services.errors import SegmentNotFoundError, FrameNotFoundError, FrameArtifactNotFoundError, ArtifactNotFoundError
+from services.errors import StorageUnavailableError, SegmentNotFoundError, FrameNotFoundError, FrameArtifactNotFoundError, ArtifactNotFoundError
 from db.enums import ArtifactRole, CameraType
 from services.frame_artifact_service import FrameArtifactService
 from services.artifact_service import ArtifactService
@@ -50,8 +54,29 @@ class ThumbnailService:
         if artifact is None:
             raise ArtifactNotFoundError(artifact_id=frame_artifact.artifact_id)
 
-        return self._minio_service.minio_client.get_object(
-            bucket_name=artifact.bucket,
-            object_name=artifact.object_key,
+        return await self._open_object(artifact.bucket, artifact.object_key)
+
+    async def get_frame_image_stream(self, frame_pk: int):
+        """Stream one frame's image, e.g. for the day/night labeling page (S4 Ticket 3)."""
+        frame_artifact = await self._frame_artifact_service.get_frame_artifact(
+            frame_pk=frame_pk,
+            role=ArtifactRole.FRAME_IMAGE
         )
-    
+        if frame_artifact is None:
+            raise FrameArtifactNotFoundError(frame_pk=frame_pk, role=ArtifactRole.FRAME_IMAGE)
+        artifact = await self._artifact_service.get_artifact(frame_artifact.artifact_id)
+        if artifact is None:
+            raise ArtifactNotFoundError(artifact_id=frame_artifact.artifact_id)
+        return await self._open_object(artifact.bucket, artifact.object_key)
+
+    async def _open_object(self, bucket: str, object_key: str):
+        """Open an image in MinIO. Runs in a thread so a slow or stopped MinIO can't freeze the backend,
+        and reports "storage unavailable" (503) instead of a generic 500 (S4 Ticket 6)."""
+        try:
+            return await asyncio.to_thread(
+                self._minio_service.minio_client.get_object,
+                bucket_name=bucket,
+                object_name=object_key,
+            )
+        except (StorageConnectionError, OSError) as exc:
+            raise StorageUnavailableError() from exc

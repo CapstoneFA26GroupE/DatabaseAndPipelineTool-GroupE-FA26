@@ -18,7 +18,15 @@ from services.minio_service import MinioService
 from services.route_service import RouteService
 from services.segment_service import SegmentService
 from utilities.minio_utilities import get_segment_image_object_name
-from utilities.time_of_day import UNKNOWN, classify_image, combine_summaries, summarize_labels
+from utilities.time_of_day import (
+    DAYTIME,
+    NIGHT_TIME,
+    UNKNOWN,
+    classify_image,
+    combine_summaries,
+    is_camera_warmup,
+    summarize_labels,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -74,11 +82,23 @@ class TimeOfDayService:
     # ── Summaries ──────────────────────────────────────────────────────────────
 
     async def refresh_segment_summary(self, route_id: str, segment_id: int) -> dict | None:
-        """Majority vote over the segment's front camera images (all cameras if it has no front camera)."""
+        """Majority vote over the segment's front camera images (all cameras if it has no front camera).
+
+        Camera warm-up frames are left out of the vote and then take the segment's label.
+        """
         frames = await self._frame_service.get_frames_by_segment_all_cameras(route_id, segment_id)
         front = [f for f in frames if f.camera == CameraType.FRONT_REGULAR]
-        summary = summarize_labels(f.time_of_day for f in (front or frames))
+        voters = [f for f in (front or frames) if not is_camera_warmup(f.segment_id, f.frame_id)]
+        summary = summarize_labels(f.time_of_day for f in voters)
         await self._segment_service.set_time_of_day_summary(route_id, segment_id, summary)
+        if summary and summary["label"] in (DAYTIME, NIGHT_TIME):
+            for frame in frames:
+                if (
+                    is_camera_warmup(frame.segment_id, frame.frame_id)
+                    and frame.time_of_day in (DAYTIME, NIGHT_TIME)
+                    and frame.time_of_day != summary["label"]
+                ):
+                    await self._frame_service.set_time_of_day(frame, summary["label"], frame.brightness)
         return summary
 
     async def refresh_route_summary(self, route_id: str) -> dict | None:

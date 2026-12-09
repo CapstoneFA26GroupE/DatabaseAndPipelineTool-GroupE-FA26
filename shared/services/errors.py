@@ -93,7 +93,35 @@ _MISSING_FILE_HINT = (
 )
 
 
+class StorageUnavailableError(PipelineError):
+    """S4 Ticket 6: MinIO (image storage) can't be reached. Images fail; the rest of MiLa keeps working."""
+
+    code = "STORAGE_UNAVAILABLE"
+    status_code = 503
+    hint = (
+        "Image storage (MinIO) is not reachable, so images cannot load right now. Everything else "
+        "keeps working. Check it is running: docker compose ps minio (start it: docker compose up -d minio)."
+    )
+
+    def __init__(self) -> None:
+        super().__init__("Could not reach image storage (MinIO).")
+
+
 # ─── Routes ──────────────────────────────────────────────────────────────────
+
+class DatabaseUnavailableError(PipelineError):
+    """S4 Ticket 6: the database can't be reached. Returned as 503 so the dashboard reconnects by itself."""
+
+    code = "DATABASE_UNAVAILABLE"
+    status_code = 503
+    hint = (
+        "The database is not reachable. The dashboard retries automatically. If it does not "
+        "come back, check it is running: docker compose ps postgres (start it: docker compose up -d postgres)."
+    )
+
+    def __init__(self) -> None:
+        super().__init__("Could not reach the database.")
+
 
 class RouteAlreadyExistsError(AlreadyExistsError):
     code = "ROUTE_ALREADY_EXISTS"
@@ -104,6 +132,22 @@ class RouteAlreadyExistsError(AlreadyExistsError):
 
     def __init__(self, route_id: str) -> None:
         super().__init__(f"Route {route_id} already exists", context={"route_id": route_id})
+
+
+class RouteNotFailedError(ConflictError):
+    """S4 Ticket 6: only failed routes can be retried."""
+
+    code = "ROUTE_NOT_FAILED"
+    hint = (
+        "Only failed routes can be retried. Wait for this route to finish, or delete it "
+        "if you want to import it again."
+    )
+
+    def __init__(self, route_id: str, status: str) -> None:
+        super().__init__(
+            f"Route {route_id} is {status}, not failed, so it can't be retried",
+            context={"route_id": route_id, "status": status},
+        )
 
 
 class RouteNotFoundError(NotFoundError):
@@ -183,6 +227,22 @@ class SegmentAlreadyExistsError(AlreadyExistsError):
         super().__init__(
             f"Segment {segment_id} for route {route_id} already exists",
             context={"route_id": route_id, "segment_id": segment_id},
+        )
+
+
+class SegmentDataMissingError(PipelineError):
+    """S4 Ticket 6: a segment's downloaded files are gone before upload (missing input data)."""
+
+    code = "SEGMENT_DATA_MISSING"
+    hint = (
+        "The downloaded files for this segment are missing (deleted, moved, or the disk filled "
+        "up before upload). Press Retry on the route to download it again."
+    )
+
+    def __init__(self, route_id: str, segment_id: int, missing: str) -> None:
+        super().__init__(
+            f"Segment {segment_id}: downloaded files are missing ({missing}).",
+            context={"route_id": route_id, "segment_id": segment_id, "missing": missing},
         )
 
 

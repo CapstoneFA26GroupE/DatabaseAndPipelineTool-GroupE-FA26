@@ -67,3 +67,31 @@ def test_route_summary_adds_segment_counts():
         None,
     ])
     assert route == {"label": DAYTIME, DAYTIME: 80, NIGHT_TIME: 5}
+
+
+# ── S4 Ticket 3: validation improvements ──────────────────────────────────────
+
+def test_streetlights_do_not_make_night_look_like_daytime():
+    # Dark night sky with a few bright lights in the top of the picture
+    img = Image.new("RGB", (1928, 1208), (12, 12, 18))
+    from PIL import ImageDraw
+    draw = ImageDraw.Draw(img)
+    for x in (200, 700, 1300, 1700):
+        draw.ellipse((x - 70, 150 - 70, x + 70, 150 + 70), fill=(255, 245, 210))
+    buf = BytesIO()
+    img.save(buf, "PNG")
+    assert classify_image(buf.getvalue())[0] == NIGHT_TIME
+
+
+def test_default_threshold_is_35(monkeypatch):
+    monkeypatch.delenv("TIME_OF_DAY_SKY_THRESHOLD", raising=False)
+    assert label_for_brightness(36) == DAYTIME
+    assert label_for_brightness(34) == NIGHT_TIME
+
+
+def test_camera_warmup_is_only_the_first_second_of_a_route():
+    from utilities.time_of_day import is_camera_warmup
+    assert is_camera_warmup(0, 2)
+    assert is_camera_warmup(0, 19)
+    assert not is_camera_warmup(0, 20)
+    assert not is_camera_warmup(1, 2)

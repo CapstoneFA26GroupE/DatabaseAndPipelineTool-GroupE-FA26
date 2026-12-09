@@ -65,6 +65,8 @@ services:
     command: server /data --console-address ":9001"
 
   backend:
+    # S4 Ticket 6: come back by itself after a crash (e.g. the database restarting)
+    restart: unless-stopped
     build:
       context: .
       dockerfile: backend/Dockerfile
@@ -81,6 +83,8 @@ services:
       - cvat_network
 
   frontend:
+      # S4 Ticket 6: come back by itself after a crash (e.g. the database restarting)
+      restart: unless-stopped
       build:
         context: ./frontend
         dockerfile: Dockerfile
@@ -106,6 +110,8 @@ services:
             path: ./frontend/package.json
 
   open_pilot_download_worker:
+    # S4 Ticket 6: come back by itself after a crash (e.g. the database restarting)
+    restart: unless-stopped
     <<: *data-worker
     build:
       context: .
@@ -115,12 +121,16 @@ services:
     shm_size: 2g
 
   open_pilot_upload_worker:
+    # S4 Ticket 6: come back by itself after a crash (e.g. the database restarting)
+    restart: unless-stopped
     <<: *data-worker
     build:
       context: .
       dockerfile: open_pilot_upload_worker/Dockerfile
 
   dataset_export_worker:
+    # S4 Ticket 6: come back by itself after a crash (e.g. the database restarting)
+    restart: unless-stopped
     build:
       context: .
       dockerfile: dataset_export_worker/Dockerfile
@@ -131,6 +141,8 @@ services:
 
   # labels every uploaded route's frames as signalized / unsignalized / non-intersection
   intersection_worker:
+    # S4 Ticket 6: come back by itself after a crash (e.g. the database restarting)
+    restart: unless-stopped
     build:
       context: .
       dockerfile: intersection_worker/Dockerfile
@@ -178,6 +190,8 @@ services:
       - postgres
 
   cvat_worker:
+    # S4 Ticket 6: come back by itself after a crash (e.g. the database restarting)
+    restart: unless-stopped
     build:
       context: .
       dockerfile: cvat_worker/Dockerfile
@@ -194,6 +208,8 @@ services:
       - postgres
 
   cvat_import_export_worker:
+    # S4 Ticket 6: come back by itself after a crash (e.g. the database restarting)
+    restart: unless-stopped
     build:
       context: .
       dockerfile: cvat_import_export_worker/Dockerfile

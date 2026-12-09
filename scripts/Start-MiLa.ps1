@@ -80,12 +80,21 @@ function Repair-CvatCheckout {
 }
 
 function Wait-Ready {
-    param([string]$Name, [scriptblock]$Probe, [int]$Timeout = $TimeoutSeconds, [scriptblock]$CheckFailure)
+    param([string]$Name, [scriptblock]$Probe, [int]$Timeout = $TimeoutSeconds, [scriptblock]$CheckFailure,
+        # Self-repair (S4 Ticket 6): if still not ready after RepairAfter seconds, run Repair once
+        # (e.g. restart a container that is running but stuck) and keep waiting.
+        [int]$RepairAfter = 60, [scriptblock]$Repair, [string]$RepairMessage)
     Write-Host "Waiting for $Name (up to $Timeout seconds)..."
     $timer = [Diagnostics.Stopwatch]::StartNew()
+    $repaired = $false
     do {
         if ($CheckFailure) { & $CheckFailure }
         try { if (& $Probe) { return } } catch { }
+        if ($Repair -and -not $repaired -and $timer.Elapsed.TotalSeconds -ge $RepairAfter) {
+            $repaired = $true
+            Write-Host $RepairMessage -ForegroundColor Yellow
+            try { & $Repair } catch { Write-Host "Automatic repair did not work: $($_.Exception.Message)" -ForegroundColor Yellow }
+        }
         Start-Sleep -Seconds 2
     } while ($timer.Elapsed.TotalSeconds -lt $Timeout)
     throw "$Name did not become ready within $Timeout seconds. See scripts/STARTUP.md for diagnostic commands."
@@ -109,6 +118,22 @@ function Test-HttpReady {
     param([string]$Url)
     $response = Invoke-WebRequest -Uri $Url -UseBasicParsing -TimeoutSec 5
     return $response.StatusCode -eq 200
+}
+
+function Test-LocalhostNetworking {
+    # After Windows sleeps, Docker Desktop sometimes stops forwarding "localhost" while
+    # 127.0.0.1 still works. The dashboard uses localhost, so warn with the fix.
+    param([int]$Port, [string]$Path)
+    $viaIp = $false; $viaName = $false
+    try { $viaIp = Test-HttpReady "http://127.0.0.1:$Port$Path" } catch { }
+    try { $viaName = Test-HttpReady "http://localhost:$Port$Path" } catch { }
+    if ($viaIp -and -not $viaName) {
+        Write-Host ("Warning: http://localhost:$Port does not answer but http://127.0.0.1:$Port does. " +
+            "Docker's networking is stuck (common after the computer sleeps). Fix: quit Docker Desktop, run 'wsl --shutdown', " +
+            "reopen Docker Desktop and start MiLa again.") -ForegroundColor Yellow
+        return $true
+    }
+    return $false
 }
 
 function Assert-Configuration {
@@ -223,7 +248,9 @@ function Start-Mila {
                 Invoke-Native docker ($cvatCompose + @('up', '-d', '--no-deps', 'cvat_server'))
             }
         }
-        Wait-Ready 'CVAT API' { Test-HttpReady 'http://localhost:8080/api/server/about' }
+        Wait-Ready 'CVAT API' { Test-HttpReady 'http://localhost:8080/api/server/about' } `
+            -Repair { Invoke-Native docker @('restart', 'traefik') -Quiet | Out-Null } `
+            -RepairMessage 'CVAT is not reachable yet. Restarting its web proxy (traefik), which can get stuck after the computer sleeps...'
         # Pass credentials through stdin, never command arguments or console logs.
         # Existing accounts are authenticated, never silently reset.
         $accountCode = @'
@@ -260,7 +287,14 @@ print('CVAT account ready.')
         if ($Rebuild) { $upArgs += '--build' } else { $upArgs += '--no-recreate' }
         Invoke-Native docker ($compose + $upArgs + $services)
         Write-Host '[5/5] Checking the dashboard and worker containers...'
-        Wait-Ready 'backend' { Test-HttpReady 'http://localhost:8000/health-check' } -CheckFailure { Assert-ServiceRunning $compose 'backend' }
+        Wait-Ready 'backend' { Test-HttpReady 'http://localhost:8000/health-check' } -CheckFailure { Assert-ServiceRunning $compose 'backend' } `
+            -Repair {
+                # If only "localhost" is broken, restarting the backend won't help: say how to fix Docker instead
+                if (-not (Test-LocalhostNetworking -Port 8000 -Path '/health-check')) {
+                    Invoke-Native docker ($compose + @('restart', 'backend')) -Quiet | Out-Null
+                }
+            } `
+            -RepairMessage 'The backend is not answering yet (it can freeze after the computer sleeps). Checking and restarting it...'
         Wait-Ready 'dashboard' { Test-HttpReady 'http://localhost:5173' } -CheckFailure { Assert-ServiceRunning $compose 'frontend' }
         Wait-Ready 'application containers' {
             $running = Invoke-Native docker ($compose + @('ps', '--status', 'running', '--services')) -Quiet

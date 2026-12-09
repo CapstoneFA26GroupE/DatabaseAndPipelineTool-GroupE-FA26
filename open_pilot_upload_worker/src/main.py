@@ -37,46 +37,86 @@ from services.audit_service import (
 )
 from utilities.error_utilities import describe_exception, error_code_of, record_failure, summarize_segment_failures
 from utilities.logging_utilities import configure_logging
-from services.errors import RouteNotFoundError
+from services.errors import RouteNotFoundError, SegmentArtifactAlreadyExistsError, SegmentDataMissingError
+from utilities.recovery import UPLOAD_RESUMES_KEY, can_auto_resume, find_missing_segment_data
 
 POLL_INTERVAL_SECONDS = 2.0
 DATA_ROOT = Path("/app/data")
 
 logger = configure_logging("open_pilot_upload_worker")
 
-async def _mark_stale_uploading_segments_as_failed(route_service: RouteService, segment_service: SegmentService):
-    logger.info("Checking for stale segments")
+async def _recover_interrupted_uploads(route_service: RouteService, segment_service: SegmentService):
+    """On startup, resume segment uploads that were cut off when this worker stopped (S4 Ticket 6).
+
+    Before, an interrupted segment was always failed ("delete the route and import it again").
+    Now it goes back in the upload queue if its downloaded files are still there; frames that
+    were already uploaded are skipped. It is resumed once; a second interruption fails it.
+    """
+    logger.info("Checking for interrupted uploads")
     stale_segments = await segment_service.get_segments_by_status(status=SegmentStatus.UPLOADING)
     if not stale_segments:
-        logger.info("No stale segments detected on startup")
+        logger.info("No interrupted uploads detected on startup")
         return
 
     for segment in stale_segments:
+        route = await route_service.get_route(route_id=segment.route_id)
+        segment_path = (
+            DATA_ROOT / str(route.file_path) / str(segment.segment_id)
+            if route is not None and route.file_path
+            else None
+        )
+        missing = find_missing_segment_data(segment_path) if segment_path else "the route has no download folder"
+        label = f"{segment.route_id}/seg {segment.segment_id}"
+
+        if missing is None and can_auto_resume(segment.segment_meta, UPLOAD_RESUMES_KEY):
+            await segment_service.count_resume(segment.route_id, segment.segment_id, UPLOAD_RESUMES_KEY)
+            await segment_service.set_status(
+                route_id=segment.route_id,
+                segment_id=segment.segment_id,
+                status=SegmentStatus.UPLOAD_QUEUE,
+            )
+            logger.warning("Resuming interrupted upload: %s", label)
+            await record_audit(
+                "segment.upload.resumed",
+                OUTCOME_WARNING,
+                entity_type="segment",
+                entity_id=label,
+                route_id=segment.route_id,
+                message="The upload worker restarted mid-upload; the segment was put back in the queue.",
+                error_code="interrupted",
+            )
+            continue
+
+        if missing is not None:
+            error = (
+                f"The upload was interrupted and the downloaded files are now missing ({missing}). "
+                "Press Retry on the route to download it again."
+            )
+        else:
+            error = (
+                "The upload was interrupted twice (the open_pilot_upload_worker stopped while "
+                "uploading). Check that Docker has enough memory and disk space, then press Retry on the route."
+            )
         await segment_service.set_status(
             route_id=segment.route_id,
             segment_id=segment.segment_id,
             status=SegmentStatus.FAILED,
-            error=(
-                "The open_pilot_upload_worker restarted while this segment was uploading. "
-                "| How to fix: Delete the route and import it again to retry this segment."
-            ),
+            error=error,
         )
-        route = await route_service.get_route(
-            route_id=segment.route_id
-        )
-        if route is not None and route.file_path is not None:
-            shutil.rmtree(DATA_ROOT / route.file_path / str(segment.segment_id), ignore_errors=True)
-
-        logger.warning("Marked stale segment as failed on startup: %s", segment)
+        if segment_path is not None:
+            shutil.rmtree(segment_path, ignore_errors=True)
+        logger.warning("Interrupted upload failed: %s (%s)", label, error)
         await record_audit(
             "segment.upload.interrupted",
             OUTCOME_FAILURE,
             entity_type="segment",
-            entity_id=f"{segment.route_id}/seg {segment.segment_id}",
+            entity_id=label,
             route_id=segment.route_id,
-            message="The open_pilot_upload_worker restarted while this segment was uploading.",
+            message=error,
+            error_code="interrupted",
         )
-
+        # The route may now be finished (every other segment done)
+        await _finish_route_if_done(route_id=segment.route_id, route_service=route_service, segment_service=segment_service)
 
 
 def get_list_of_segment_dirs(route_data_path: Path):
@@ -118,10 +158,22 @@ async def upload_segment(
     logger.info("Uploading segment %s", segment)
     minio_service = MinioService()
 
+    # Frames already uploaded before an interruption are skipped when the upload resumes
+    already_uploaded = {
+        (frame.camera, frame.frame_id)
+        for frame in await frame_uploader_service.frame_service.get_frames_by_segment_all_cameras(
+            segment.route_id, segment.segment_id
+        )
+    }
+    if already_uploaded:
+        logger.info("Resuming segment %s: %d frames already uploaded", segment, len(already_uploaded))
+
     for camera_view_folder_name in get_segment_camera_views(segment_path=segment_path):
         camera_view = folder_name_to_camera_type(folder_name=camera_view_folder_name)
         for image_path in get_pngs_in_directory(dir=segment_path / camera_view_folder_name):
             frame_number = int(image_path.name.split(".")[0])
+            if (camera_view, frame_number) in already_uploaded:
+                continue
             frame = await frame_uploader_service.create_frame(
                 segment=segment,
                 camera_view=camera_view,
@@ -150,13 +202,17 @@ async def upload_segment(
         object_key=log_upload_result.object_name,
         kind=ArtifactKind.JSON,
     )
-    await segment_artifact_service.create_segment_artifact(
-        route_id=segment.route_id,
-        segment_id=segment.segment_id,
-        artifact_id=log_artifact.artifact_id,
-        role=ArtifactRole.SEGMENT_LOG,
-    )
-    await session.commit()
+    try:
+        await segment_artifact_service.create_segment_artifact(
+            route_id=segment.route_id,
+            segment_id=segment.segment_id,
+            artifact_id=log_artifact.artifact_id,
+            role=ArtifactRole.SEGMENT_LOG,
+        )
+        await session.commit()
+    except SegmentArtifactAlreadyExistsError:
+        # Resumed upload: the log was recorded before the interruption (same object in MinIO)
+        await session.rollback()
 
     await segment_service.set_status(route_id=segment.route_id, segment_id=segment.segment_id, status=SegmentStatus.UPLOADED)
     await session.commit()
@@ -200,6 +256,11 @@ async def _process_segment(
             )
 
         segment_path = DATA_ROOT / route.file_path / str(segment_id)
+        # S4 Ticket 6: check the input files first, so a segment whose images were deleted is
+        # never marked "uploaded" with 0 frames, and the error says what's missing
+        missing = find_missing_segment_data(segment_path)
+        if missing is not None:
+            raise SegmentDataMissingError(route_id, segment_id, missing)
         await upload_segment(
             segment=segment,
             segment_path=segment_path,
@@ -366,7 +427,7 @@ async def main():
                 route_service=route_service,
             )
 
-            await _mark_stale_uploading_segments_as_failed(
+            await _recover_interrupted_uploads(
                 route_service=route_service,
                 segment_service=segment_service
             )

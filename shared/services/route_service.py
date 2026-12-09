@@ -1,7 +1,8 @@
 from db.models.route import Route, RouteStatus
 from repositories.route_repository import RouteRepository
-from services.errors import RouteAlreadyExistsError, RouteNotFoundError
+from services.errors import RouteAlreadyExistsError, RouteNotFoundError, InvalidRouteIdError
 from utilities.open_pilot_utilities import is_valid_route_str
+from utilities.recovery import with_resume_counted
 
 
 class RouteService:
@@ -31,7 +32,7 @@ class RouteService:
             raise RouteAlreadyExistsError(route_id)
 
         if not is_valid_route_str(route_id):
-            raise ValueError(f"'{route_id}' is not a valid route string")
+            raise InvalidRouteIdError(route_id)
 
         return await self._route_repository.create(
             route_id=route_id,
@@ -115,6 +116,14 @@ class RouteService:
         else:
             meta["intersections"] = status
         route.meta = meta
+        return await self._route_repository.save(route)
+
+    async def count_resume(self, route_id: str, key: str) -> Route:
+        """Record one automatic resume of this route in its meta (S4 Ticket 6)."""
+        route = await self._route_repository.get_by_id(route_id)
+        if route is None:
+            raise RouteNotFoundError(route_id)
+        route.meta = with_resume_counted(route.meta, key)
         return await self._route_repository.save(route)
 
     async def delete_route(self, route_id: str) -> None:
