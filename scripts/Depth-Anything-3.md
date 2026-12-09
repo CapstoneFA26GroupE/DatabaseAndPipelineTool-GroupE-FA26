@@ -126,6 +126,16 @@ published values: 2648 px for the front camera and 567 px for the wide camera. T
 fisheye lens; Depth Anything 3 assumes an ordinary (pinhole) lens, so the wide camera's numbers are
 expected to be worse. Pass `--focal-front`, `--focal-wide` and `--camera-height` for other hardware.
 
+**From the dashboard (CS4273_S4_Ticket 10):** open an uploaded route and click **Evaluate depth** in the
+**Depth quality** panel. `depth_eval_worker` runs the same evaluation in the background (about 5–10
+minutes on a CPU) and the panel then shows the key findings, a table by place (distance error, flicker,
+front vs wide, usable pixels, problem frames) and a link to the full report with pictures. **Re-run**
+replaces the results; the previous ones stay visible until the new run finishes. API:
+`POST /depth-evaluation/run?route_id=…`, `GET /depth-evaluation/summary?route_id=…`,
+`GET /depth-evaluation/report?route_id=…`.
+
+**From a terminal** (results are written to your project folder instead):
+
 ```bash
 docker compose --profile tools run --rm depth_eval
 docker compose --profile tools run --rm depth_eval "<route id>"

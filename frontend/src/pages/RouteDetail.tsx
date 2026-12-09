@@ -14,6 +14,7 @@ import type { TimeOfDay } from "../api/types";
 import type { Segment } from "../api/types";
 import { getIntersectionSummary } from "../api/intersections";
 import { IntersectionPanel } from "../components/route-detail/IntersectionPanel";
+import { DepthQualityPanel } from "../components/route-detail/DepthQualityPanel";
 import {
   EXPORT_INTERSECTION_FILTERS,
   SEGMENT_INTERSECTION_FILTERS,
@@ -142,6 +143,8 @@ const { data: allSegments = [], isLoading: segsLoading } = useQuery<Segment[]>({
         exportFilter={exportFilter}
         onExportFilterChange={setExportFilter}
       />
+
+      <DepthQualityPanel routeId={route.id} />
 
       <div style={{ display: "flex", gap: "var(--space-2)", marginTop: "var(--space-5)", marginBottom: "var(--space-4)", flexWrap: "wrap" }}>
         <select
