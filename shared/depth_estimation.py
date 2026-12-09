@@ -105,7 +105,7 @@ def estimate_depth(image: Image.Image, model, processor, device: str, process_re
 
 
 def create_depth_archive(image_dir: Path, output_path: Path, config: DepthConfig, *, camera: str, route_id: str, segment_id: int):
-    calibration = config.calibration_for(camera)
+    config.calibration_for(camera)  # fails early when meters are required but no calibration can apply
     images = sorted(image_dir.glob("*.png"))
     if not images:
         raise ValueError(f"No images are available for depth estimation on {camera}.")
@@ -120,6 +120,10 @@ def create_depth_archive(image_dir: Path, output_path: Path, config: DepthConfig
     for number, path in enumerate(images, 1):
         with Image.open(path) as source:
             image = source.convert("RGB")
+        # calibration is picked per image size, so the built-in comma default only applies to matching frames
+        calibration, calibration_source = config.calibration_with_source(camera, image.size)
+        if config.require_metric and calibration is None:
+            config.calibration_for(camera, image.size)  # raises the clear "requires calibration" error
         result = estimate_depth(image, model, processor, device, config.process_res, calibration)
         depth, valid, units, intrinsics = result.depth, result.valid, result.units, result.intrinsics
         raw_shape = result.processed_shape
@@ -129,7 +133,7 @@ def create_depth_archive(image_dir: Path, output_path: Path, config: DepthConfig
             "export_image": f"segments/{segment_id}/images/{camera}/{int(path.stem)}.png",
             "depth_file": f"depth/{map_path.name}", "width": image.width, "height": image.height,
             "processed_width": raw_shape[1], "processed_height": raw_shape[0],
-            "units": units, "intrinsics": intrinsics})
+            "units": units, "intrinsics": intrinsics, "calibration_source": calibration_source})
         logger.info("Depth frame %s/%s: %s (%s)", number, len(images), path.name, units)
     with zipfile.ZipFile(output_path, "w", compression=zipfile.ZIP_STORED) as archive:
         archive.writestr("data.json", json.dumps(index, indent=2))

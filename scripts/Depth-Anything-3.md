@@ -24,6 +24,15 @@ They are exported through MiLa; the CVAT import action is disabled for depth job
 
 ## Distances in meters require camera calibration
 
+**Default for comma footage (CS4273_S4_Ticket 10):** front camera (`front_regular`) depth is in meters
+without any setup. When a job definition has no calibration for that camera and
+`use_comma_calibration` is `true` (the default), MiLa uses the comma 3/3X road camera calibration from
+openpilot's camera configuration (1928×1208 images, fx = fy = 2648 px). It only applies when the image is
+exactly 1928×1208; other sizes fall back to the rules below. Each `data.json` image entry records
+`calibration_source`: `job_definition`, `comma_default` or `null`. The wide camera gets no default because
+it is a fisheye lens (see `docs/DEPTH_EVALUATION.md`). Set `use_comma_calibration` to `false` to turn the
+default off, or add your own calibration, which always wins.
+
 Without calibration, the job intentionally records `units: focal_normalized`.
 These numbers are NOT meters. To generate estimated metric depth, create a new
 job definition on the Job Definitions page, choose **Pixel Depth**, and give it

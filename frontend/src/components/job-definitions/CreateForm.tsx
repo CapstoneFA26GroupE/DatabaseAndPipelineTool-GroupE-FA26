@@ -82,8 +82,8 @@ export function CreateForm({ onCreated }: { onCreated: (def: JobDefinition) => v
             if (selected === "depth") {
               setName("Monocular Depth (DA3)");
               setImplKey("depth_anything_3");
-              setDescription("Pixel depth aligned to original images. Add camera calibration for meters.");
-              setConfig({ device: '"auto"', process_res: "504", calibrations: "{}", require_metric: "false" });
+              setDescription("Pixel depth aligned to original images. Front camera depth is in meters by default (comma 3/3X calibration).");
+              setConfig({ device: '"auto"', process_res: "504", calibrations: "{}", require_metric: "false", use_comma_calibration: "true" });
             } else {
               setName(""); setImplKey(""); setDescription(""); setConfig({});
             }
@@ -93,8 +93,9 @@ export function CreateForm({ onCreated }: { onCreated: (def: JobDefinition) => v
           </select>
         </div>
         {jobType === "depth" && <div className="jd-info-panel">
-          Export saves one NPZ depth map per image and a data.json index. Distances in meters require
-          calibration for the selected camera: width, height, fx and fy in pixels at the original image resolution.
+          Export saves one NPZ depth map per image and a data.json index. Front camera depth is in meters by default:
+          with use_comma_calibration on, MiLa applies the comma 3/3X front camera calibration to 1928×1208 frames.
+          Other cameras (and other hardware) need calibration for meters: width, height, fx and fy in pixels at the original image resolution.
           Enter these under calibrations, for example {`{"front_regular":{"width":YOUR_WIDTH,"height":YOUR_HEIGHT,"fx":YOUR_FX,"fy":YOUR_FY}}`}.
           Without calibration, values are focal-normalized and cannot be read as meters.
           Set require_metric to true to reject jobs without calibration. CPU processing can take a long time.
