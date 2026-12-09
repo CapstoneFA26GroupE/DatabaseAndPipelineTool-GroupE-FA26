@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { depthEvaluationReportUrl, getDepthEvaluation, runDepthEvaluation } from "../../api/depthEvaluation";
 import type { DepthEvaluationStatus } from "../../api/depthEvaluation";
 import { FailureReason } from "../FailureReason";
+import { stuckWarning } from "../../utils/stuckWork";
 
 const STATUS_LABEL: Record<DepthEvaluationStatus, string> = {
   not_run: "Not run",
@@ -55,6 +56,8 @@ export function DepthQualityPanel({ routeId }: { routeId: string }) {
   const busy = status === "pending" || status === "running";
   const canRun = status === "not_run" || status === "done" || status === "failed";
   const hasResults = (evaluation?.keyFindings.length ?? 0) > 0 || (evaluation?.byPlace.length ?? 0) > 0;
+  // a queued evaluation nobody picks up usually means depth_eval_worker is not running
+  const stuck = stuckWarning({ queued: status === "pending", sinceIso: evaluation?.requestedAt, worker: "depth_eval_worker", what: "depth evaluation" });
 
   return (
     <section
@@ -102,6 +105,7 @@ export function DepthQualityPanel({ routeId }: { routeId: string }) {
           {hasResults && " The results below are from the previous run."}
         </div>
       )}
+      {stuck && <FailureReason text={stuck} tone="warning" variant="block" />}
       {status === "failed" && evaluation?.error && <FailureReason text={evaluation.error} variant="block" />}
 
       {/* results: key findings, table by place, link to the full report */}

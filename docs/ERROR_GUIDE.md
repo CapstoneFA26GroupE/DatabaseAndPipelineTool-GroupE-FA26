@@ -191,6 +191,14 @@ Only **CANCELLED** job runs can be retried with *Retry*.
 The route still has QUEUED or RUNNING job runs.
 **Fix:** cancel the queued ones, wait for running ones to finish, then try again.
 
+**Job stuck in QUEUED** (orange warning on the job row)
+After 3 minutes in QUEUED with no other job on the route running, the dashboard warns that nothing has
+picked the job up. Jobs are run by `cvat_worker`, so it is usually not running or crashed on startup.
+**Fix:** run `docker compose ps`; if `cvat_worker` is missing or restarting, check
+`docker compose logs cvat_worker --tail 50`, fix the cause and start it with `docker compose up -d cvat_worker`.
+Queued jobs then start on their own. A job waiting behind a long job on another route shows the same
+warning; that one only needs patience. The Depth quality panel warns the same way about `depth_eval_worker`.
+
 #### JOB_SEGMENT_RUN_NOT_FOUND
 The job run has no result for this segment.
 **Fix:** the job may still be running, or the segment failed during the job. Check the job run's
