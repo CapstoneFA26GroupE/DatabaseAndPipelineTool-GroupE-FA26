@@ -1,0 +1,30 @@
+.job-loading-indicator {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3);
+  color: var(--text-on-inverse);
+  background: var(--bg-on-inverse-subtle);
+  border: 1px solid var(--border-on-inverse-faint);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.job-loading-detail {
+  color: var(--text-on-inverse-muted);
+  font-size: 11px;
+}
+
+.job-loading-spinner {
+  flex-shrink: 0;
+  color: var(--accent-caution);
+  animation: job-loading-spin 1s linear infinite;
+}
+
+@keyframes job-loading-spin {
+  to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .job-loading-spinner { animation: none; }
+}

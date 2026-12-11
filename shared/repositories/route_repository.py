@@ -31,6 +31,7 @@ class RouteRepository:
             .where(Route.status == status)
             .order_by(Route.created_at.asc())
             .limit(1)
+            .with_for_update(skip_locked=True)
         )
         result = await self._session.scalars(stmt)
         return result.first()

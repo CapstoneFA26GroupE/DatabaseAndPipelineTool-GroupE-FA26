@@ -4,7 +4,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from fastapi import Depends, Response, status, APIRouter, HTTPException
 
 from api.dependencies import get_session, get_transactional_session
-from db.enums import CameraType, JobType
+from db.enums import CameraType, JobType, JobStatus, JobSegmentRunStatus, RouteStatus
+from db.models.route import Route
+from db.models.job_segment_run import JobSegmentRun
+from sqlalchemy import select
+from datetime import datetime, timezone
 from depth_config import DepthConfig
 from db.models.job_run import JobRun
 from schemas.job_run import CreateJobRunRequest, JobRunResponse
@@ -68,6 +72,8 @@ async def create_job_run(
     payload: CreateJobRunRequest,
     session: AsyncSession = Depends(get_transactional_session),
 ) -> JobRun:
+    # Serialize creation with route retry requests.
+    await session.scalar(select(Route).where(Route.route_id == payload.route_id).with_for_update())
     logging.info("create job run")
     definition = await build_job_definition_service(session=session).get_job_definition(payload.job_def_id)
     if definition is not None and definition.type == JobType.DEPTH:
@@ -108,6 +114,9 @@ async def requeue_job_run(
     camera: CameraType,
     session: AsyncSession = Depends(get_transactional_session)
 ) -> JobRun:
+    route = await session.scalar(select(Route).where(Route.route_id == route_id).with_for_update())
+    if route is None or route.status != RouteStatus.UPLOADED:
+        raise HTTPException(409, "Route must be uploaded before requeuing")
     logging.info("Requeue job run")
     job_run_service = build_job_run_service(session=session)
     return await job_run_service.requeue_job_run(
@@ -134,3 +143,33 @@ async def delete_job_run(
         camera=camera
     )
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+@job_runs_router.post("/resume", response_model=JobRunResponse)
+async def resume_job_run(job_def_id: int, job_run_num: int, route_id: str, camera: CameraType,
+                         session: AsyncSession = Depends(get_transactional_session)) -> JobRun:
+    route = await session.scalar(select(Route).where(Route.route_id == route_id).with_for_update())
+    if route is None or route.status != RouteStatus.UPLOADED:
+        raise HTTPException(409, "Route must be uploaded before resuming")
+    job = await session.scalar(select(JobRun).where(JobRun.job_def_id == job_def_id,
+        JobRun.job_run_num == job_run_num, JobRun.route_id == route_id, JobRun.camera == camera).with_for_update())
+    if job is None:
+        raise HTTPException(404, "Job not found")
+    if job.status not in (JobStatus.FAILED, JobStatus.SUCCEEDED):
+        raise HTTPException(409, "Job is not in a resumable state")
+    segments = list((await session.scalars(select(JobSegmentRun).where(JobSegmentRun.job_def_id == job_def_id,
+        JobSegmentRun.job_run_num == job_run_num, JobSegmentRun.route_id == route_id,
+        JobSegmentRun.camera == camera).with_for_update())).all())
+    if any(s.status == JobSegmentRunStatus.RUNNING for s in segments):
+        raise HTTPException(409, "A segment is still running")
+    retry = [s for s in segments if s.status != JobSegmentRunStatus.SUCCEEDED or s.artifact_id is None]
+    if not retry and (segments or job.status != JobStatus.FAILED):
+        raise HTTPException(409, "No incomplete segments to resume")
+    for segment in retry:
+        segment.status = JobSegmentRunStatus.QUEUED
+    job.status = JobStatus.QUEUED
+    job.queued_at = datetime.now(timezone.utc)
+    job.started_at = None
+    job.finished_at = None
+    job.error = None
+    await session.flush()
+    return job

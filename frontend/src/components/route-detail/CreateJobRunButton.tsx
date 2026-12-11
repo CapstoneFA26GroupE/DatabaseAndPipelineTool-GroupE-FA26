@@ -6,6 +6,7 @@ import { CAMERAS } from "../../api/types";
 import type { JobRun } from "../../api/types";
 import { formatCamera } from "../../utils/formatters";
 import { ErrorNotice } from "../ErrorNotice";
+import { JobLoadingIndicator } from "./JobLoadingIndicator";
 
 const selectStyle: React.CSSProperties = {
   flex: 1,
@@ -263,6 +264,7 @@ export function CreateJobRunButton({ routeId }: { routeId: string }) {
         </div>
       </div>
 
+      {submitting && <JobLoadingIndicator message="Starting job run…" />}
       {error != null && <ErrorNotice error={error} title="Could not create job run" />}
     </form>
   );

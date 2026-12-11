@@ -1,4 +1,4 @@
-import { useState } from "react";
+import type { ReactNode } from "react";
 import type { Route, Segment, JobRun } from "../../api/types";
 import { formatDate } from "../../utils/formatters";
 import { isAnnotationInProgress } from "../../hooks/useJobRunsForRoute";
@@ -7,7 +7,7 @@ import { HeroUploadBar } from "./HeroUploadBar";
 import { JobRunRow } from "./JobRunRow";
 import { SegmentTimeline } from "./SegmentTimeline";
 import { CreateJobRunButton } from "./CreateJobRunButton";
-import { deleteRoute } from "../../api/routes";
+import { useDeleteRoute } from "../../hooks/useDeleteRoute";
 import { FailureReason } from "../FailureReason";
 import { Link } from "react-router-dom";
 
@@ -37,27 +37,28 @@ export function RouteDetailHeader({
   onBack,
   onDeleted,
   exportIntersectionTypes,
+  importStatusUnavailable,
+  retryControl,
 }: {
   route: Route;
   segments: Segment[];
   jobRuns: JobRun[];
   isPolling: boolean;
+  importStatusUnavailable?: boolean;
+  retryControl?: ReactNode;
   onBack: () => void;
   onDeleted?: () => void;
   // which intersection labels the export buttons include (chosen in the intersections panel)
   exportIntersectionTypes?: string[] | null;
 }) {
-  const [deleting, setDeleting] = useState(false);
+  const deletion = useDeleteRoute();
+  const deleting = deletion.isPending;
 
-  async function handleDelete() {
+  function handleDelete() {
     if (!confirm(`Delete route "${route.id}"?`)) return;
-    setDeleting(true);
-    try {
-      await deleteRoute(route.id);
-      onDeleted?.();
-    } finally {
-      setDeleting(false);
-    }
+    deletion.mutate(route.id);
+    // Leave the detail page immediately; the dashboard tracks deletion until confirmed.
+    onDeleted?.();
   }
 
   const uploadedSegs  = segments.filter((s) => s.status === "uploaded").length;
@@ -82,7 +83,7 @@ export function RouteDetailHeader({
       {(route.downloadError || route.status === "failed") && (
         <p role="alert" style={{ color: "var(--accent-alert)", fontSize: "var(--text-sm)", lineHeight: 1.5 }}>
           {route.downloadError || "This route failed before detailed errors were recorded. Check the worker logs or retry it."}
-          {" To retry, delete the failed route and import it again after fixing the cause."}
+          {" Use the failed-segment retry button below after fixing the cause."}
         </p>
       )}
       {route.downloadRetry && route.status === "downloading" && (
@@ -152,7 +153,8 @@ export function RouteDetailHeader({
       </div>
 
       <div style={{ marginBottom: "var(--space-4)" }}>
-        <HeroUploadBar segments={segments} />
+        <HeroUploadBar route={route} segments={segments} unavailable={importStatusUnavailable} />
+        <div style={{ color: "var(--text-on-inverse-secondary)" }}>{retryControl}</div>
       </div>
 
       <div style={{ marginBottom: "var(--space-4)" }}>

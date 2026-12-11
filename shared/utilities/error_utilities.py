@@ -95,3 +95,15 @@ def summarize_segment_failures(
     if len(text) > max_length:
         text = text[: max_length - 3] + "..."
     return text
+
+
+def safe_job_error(exc: BaseException) -> str:
+    """Expose type and safe status, never raw HTTP headers, tokens or response bodies."""
+    status = getattr(exc, "status", None)
+    if isinstance(status, int) and 100 <= status <= 599:
+        return f"{type(exc).__name__}: HTTP {status}. Check CVAT/server logs and resume the job."
+    if isinstance(exc, TimeoutError) or "timeout" in type(exc).__name__.lower():
+        return f"{type(exc).__name__}: Operation timed out. Check service logs and resume."
+    if isinstance(exc, OSError) and exc.errno == errno.ENOSPC:
+        return "Disk space exhausted. Free space before resuming."
+    return f"{type(exc).__name__}: Processing failed. See cvat_worker logs for details."

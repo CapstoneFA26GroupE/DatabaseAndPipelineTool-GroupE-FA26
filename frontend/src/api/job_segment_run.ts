@@ -69,3 +69,8 @@ export async function importToCvat(params: {
   );
   return mapCvatImport(data);
 }
+
+export async function listJobSegmentsForRoute(routeId: string): Promise<JobSegmentRun[]> {
+  const data = await apiFetch<JobSegmentRunResponse[]>(`/job_segment_run/${encodeURIComponent(routeId)}`);
+  return data.map(mapJobSegmentRun);
+}

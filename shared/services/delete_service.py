@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from collections import defaultdict
 from itertools import chain
@@ -127,7 +128,10 @@ class DeleteService:
                 object_keys_by_bucket[obj.bucket].append(obj.object_key)
 
         for bucket_name, object_keys in object_keys_by_bucket.items():
-            self._minio_service.delete_objects(
+            # MinIO uses synchronous network I/O. Keep unrelated API requests
+            # (including failed-segment retry) responsive during large deletes.
+            await asyncio.to_thread(
+                self._minio_service.delete_objects,
                 bucket_name=bucket_name,
                 object_keys=object_keys,
             )
@@ -166,7 +170,10 @@ class DeleteService:
             raise JobSegmentRunImportDeleteError(reason=f"Can not delete route with job segment run import having status {job_segment_run_import.status}")
 
         if job_segment_run_import.status == JobSegmentRunImportStatus.LOADED and job_segment_run_import.task_id is not None:
-            self._cvat_service.delete_task(task_id=job_segment_run_import.task_id)
+            await asyncio.to_thread(
+                self._cvat_service.delete_task,
+                task_id=job_segment_run_import.task_id,
+            )
 
 
 

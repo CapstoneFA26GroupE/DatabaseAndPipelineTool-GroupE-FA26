@@ -17,6 +17,8 @@ import { useQueryClient } from "@tanstack/react-query";
 import { ErrorNotice } from "../components/ErrorNotice";
 import { TIME_OF_DAY_LABELS } from "../utils/timeOfDay";
 import type { TimeOfDay } from "../api/types";
+import { useDeletingRouteIds } from "../hooks/useDeleteRoute";
+import { RetryFailedRoutesButton } from "../components/route-dashboard/RetryFailedRoutesButton";
 type SortKey = "date" | "status" | "segments";
 
 export default function RouteDashboard() {
@@ -27,6 +29,7 @@ export default function RouteDashboard() {
   // Day/night filter (S3 Ticket 2): all | daytime | night_time | mixed | untagged
   const [timeFilter, setTimeFilter] = useState<string>("all");
   const [sortBy, setSortBy] = useState<SortKey>("date");
+  const deletingRouteIds = useDeletingRouteIds();
 
   // ── Queries with live polling ───────────────────────────────────────────────
 
@@ -45,7 +48,8 @@ export default function RouteDashboard() {
     queryFn: listSegments,
     refetchInterval: (query) => {
       const segs = query.state.data ?? [];
-      return segs.some((s) => !SEGMENT_TERMINAL_STATUSES.includes(s.status)) ? 5000 : false;
+      return segs.some((s) => !SEGMENT_TERMINAL_STATUSES.includes(s.status)) ||
+        (routesQuery.data ?? []).some((r) => !ROUTE_TERMINAL_STATUSES.includes(r.status)) ? 3000 : 30000;
     },
   });
 
@@ -59,9 +63,9 @@ export default function RouteDashboard() {
     },
   });
 
-  const routes = routesQuery.data ?? [];
-  const segments = segmentsQuery.data ?? [];
-  const jobRuns = jobRunsQuery.data ?? [];
+  const routes = useMemo(() => (routesQuery.data ?? []).filter((r) => !deletingRouteIds.includes(r.id)), [routesQuery.data, deletingRouteIds]);
+  const segments = useMemo(() => (segmentsQuery.data ?? []).filter((s) => !deletingRouteIds.includes(s.routeId)), [segmentsQuery.data, deletingRouteIds]);
+  const jobRuns = useMemo(() => (jobRunsQuery.data ?? []).filter((j) => !deletingRouteIds.includes(j.routeId)), [jobRunsQuery.data, deletingRouteIds]);
   const loading = routesQuery.isLoading;
   const error = routesQuery.error ?? null;
   const isFetching = routesQuery.isFetching || segmentsQuery.isFetching || jobRunsQuery.isFetching;
@@ -97,7 +101,7 @@ export default function RouteDashboard() {
     return {
       total: routes.length,
       totalSegments,
-      overallPct: totalSegments > 0 ? Math.round((totalUploaded / totalSegments) * 100) : 0,
+      overallPct: totalSegments > 0 ? Math.floor((totalUploaded / totalSegments) * 100) : 0,
       pending: routes.filter((r) => r.status === "download queue" || r.status === "upload queue").length,
       inProgress: routes.filter((r) => {
         const routeActive = r.status === "downloading" || r.status === "uploading";
@@ -117,7 +121,7 @@ export default function RouteDashboard() {
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    let list = routes.filter((r) => {
+    const list = routes.filter((r) => {
       if (q && !r.id.toLowerCase().includes(q)) return false;
       if (statusFilter !== "all" && r.status !== statusFilter) return false;
       if (timeFilter === "untagged" ? r.timeOfDay !== null : timeFilter !== "all" && r.timeOfDay !== timeFilter) return false;
@@ -161,6 +165,11 @@ export default function RouteDashboard() {
       </div>
 
       {/* Stat strip */}
+      {deletingRouteIds.length > 0 && (
+        <p role="status" style={{ marginBottom: "var(--space-4)", color: "var(--text-secondary)", fontSize: "var(--text-sm)" }}>
+          Deleting {deletingRouteIds.length} route{deletingRouteIds.length === 1 ? "" : "s"} in the background. If deletion cannot be confirmed, the route will reappear with an error message.
+        </p>
+      )}
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(100px, 1fr))", gap: "1px", backgroundColor: "var(--border-subtle)", border: "1px solid var(--border-subtle)", marginBottom: "var(--space-5)" }}>
         <StatCard label="Total Routes"  value={loading ? "…" : stats.total} />
         <StatCard label="Segments"      value={loading ? "…" : stats.totalSegments} />
@@ -170,6 +179,9 @@ export default function RouteDashboard() {
         <StatCard label="Completed"     value={loading ? "…" : stats.completed}   accentColor={stats.completed   > 0 ? "var(--accent-go)"      : undefined} />
         <StatCard label="Failed"        value={loading ? "…" : stats.failed}      accentColor={stats.failed      > 0 ? "var(--accent-alert)"   : undefined} />
       </div>
+
+      <RetryFailedRoutesButton routes={routes} segments={segments} jobRuns={jobRuns}
+        unavailable={routesQuery.isPending || routesQuery.isError || segmentsQuery.isPending || segmentsQuery.isError || jobRunsQuery.isPending || jobRunsQuery.isError} />
 
       {/* Filter bar */}
       <div style={{ display: "flex", gap: "var(--space-2)", marginBottom: "var(--space-4)", flexWrap: "wrap" }}>
@@ -234,12 +246,12 @@ export default function RouteDashboard() {
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(300px, 1fr))", gap: "var(--space-4)" }}>
             {filtered.map((route) => (
               <RouteCard
+                importStatusUnavailable={segmentsQuery.isPending || segmentsQuery.isError || routesQuery.isError}
                 key={route.id}
                 route={route}
                 segments={segmentsByRoute[route.id] ?? []}
                 jobRuns={jobRunsByRoute[route.id] ?? []}
                 onClick={() => navigate(`/routes/${encodeURIComponent(route.id)}`)}
-                onDeleted={() => queryClient.invalidateQueries({ queryKey: ["routes"] })}
               />
             ))}
           </div>

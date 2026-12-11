@@ -1,6 +1,7 @@
 import { useState, useMemo } from "react";
 import { useParams, useNavigate } from "react-router-dom";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQueryClient, useQuery } from "@tanstack/react-query";
+import { retryFailedSegments } from "../api/routes";
 import { listSegmentsForRoute,getFrameCount } from "../api/segments";
 import type { SegmentStatus } from "../api/types";
 import { SEGMENT_TERMINAL_STATUSES, JOB_TERMINAL_STATUSES } from "../api/types";
@@ -38,17 +39,31 @@ export default function RouteDetail() {
 
   const { data: route, isLoading: routeLoading, error: routeError } = useRouteStatus(decodedRouteId || undefined);
 
-const { data: allSegments = [], isLoading: segsLoading } = useQuery<Segment[]>({
+const { data: allSegments = [], isLoading: segsLoading, isError: segmentsError } = useQuery<Segment[]>({
   queryKey: ["segments", decodedRouteId],
     queryFn: () => listSegmentsForRoute(decodedRouteId),
     enabled: !!decodedRouteId,
     refetchInterval: (query) => {
       const segs = query.state.data ?? [];
-      return segs.some((s) => !SEGMENT_TERMINAL_STATUSES.includes(s.status)) ? 3000 : false;
+      return segs.some((s) => !SEGMENT_TERMINAL_STATUSES.includes(s.status)) ||
+        !route || !["uploaded", "failed"].includes(route.status) ? 3000 : 15000;
     },
   });
 
   const { data: jobRuns = [] } = useJobRunsForRoute(decodedRouteId || undefined);
+  const queryClient = useQueryClient();
+  const retry = useMutation({mutationFn: () => retryFailedSegments(decodedRouteId), onSuccess: (updated) => {
+    queryClient.setQueryData(["route", decodedRouteId], updated);
+    void queryClient.invalidateQueries({queryKey: ["segments"]});
+    void queryClient.invalidateQueries({queryKey: ["intersections", decodedRouteId]});
+    void queryClient.invalidateQueries({queryKey: ["routes"]});
+  }, onSettled: () => {
+    // A timed-out mutation may still have reached the server. Reconcile; never replay the POST automatically.
+    void queryClient.invalidateQueries({queryKey: ["route", decodedRouteId]});
+    void queryClient.invalidateQueries({queryKey: ["segments"]});
+  }, retry: false});
+  const failedSegments = allSegments.filter(s => s.status === "failed").length;
+
 
   // this loads the route's intersection labels, polling while they are still being made
   const { data: intersections } = useQuery({
@@ -131,8 +146,18 @@ const { data: allSegments = [], isLoading: segsLoading } = useQuery<Segment[]>({
         segments={allSegments}
         jobRuns={jobRuns}
         isPolling={isPolling}
+        importStatusUnavailable={segmentsError}
         onBack={() => navigate("/routes")}
         onDeleted={() => navigate("/routes")}
+        retryControl={(route.status === "uploaded" || route.status === "failed") && (failedSegments > 0 || route.status === "failed") && (
+        <div style={{margin: "16px 0"}}>
+          <button disabled={retry.isPending || jobRuns.some(j => j.status === "running" || j.status === "queued")} onClick={() => retry.mutate()} style={{padding: "10px 14px", cursor: "pointer", border: "1px solid var(--border-subtle)"}}>
+            {retry.isPending ? "Queuing…" : `Try uploading failed segments again (${failedSegments || "route"})`}
+          </button>
+          <div style={{fontSize: "12px"}}>Only failed segments are downloaded again and uploaded; completed segments are preserved.</div>
+          {retry.error && <p role="alert">{retry.error.message}</p>}
+        </div>
+      )}
         exportIntersectionTypes={exportIntersectionTypes}
       />
 

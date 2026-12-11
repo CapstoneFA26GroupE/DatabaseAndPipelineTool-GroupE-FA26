@@ -8,7 +8,7 @@ export async function listJobRuns(): Promise<JobRun[]> {
 }
 
 export async function listJobRunsForRoute(routeId: string): Promise<JobRun[]> {
-  const data = await apiFetch<JobRunResponse[]>(`/job-runs/by-route/${routeId}`);
+  const data = await apiFetch<JobRunResponse[]>(`/job-runs/by-route/${encodeURIComponent(routeId)}`);
   return data.map(mapJobRun);
 }
 
@@ -73,4 +73,9 @@ export async function requeueJobRun(params: {
   });
   const data = await apiFetch<JobRunResponse>(`/job-runs/requeue?${qs}`, { method: "POST" });
   return mapJobRun(data);
+}
+
+export async function resumeJobRun(job: JobRun): Promise<JobRun> {
+  const qs = new URLSearchParams({route_id: job.routeId, job_def_id: String(job.jobDefId), job_run_num: String(job.jobRunNum), camera: job.camera});
+  return mapJobRun(await apiFetch<JobRunResponse>(`/job-runs/resume?${qs}`, {method: "POST"}));
 }

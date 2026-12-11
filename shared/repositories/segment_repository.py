@@ -5,6 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from db.models.segment import Segment,SegmentStatus 
 from db.models.frame import Frame
+from db.models.route import Route, RouteStatus
 logger = logging.getLogger(__name__)
 
 
@@ -56,6 +57,9 @@ class SegmentRepository:
             .order_by(Segment.created_at.asc())
             .limit(1)
         )
+        if status == SegmentStatus.UPLOAD_QUEUE:
+            stmt = stmt.join(Route, Route.route_id == Segment.route_id).where(Route.status.in_([RouteStatus.UPLOAD_QUEUE, RouteStatus.UPLOADING]))
+        stmt = stmt.with_for_update(of=Segment, skip_locked=True)
         result = await self._session.scalars(stmt)
         return result.first()
 

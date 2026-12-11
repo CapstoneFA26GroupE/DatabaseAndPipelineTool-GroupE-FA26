@@ -1,0 +1,22 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><title>Import progress test fixture</title>
+<div id="root"></div><script type="module">
+import React, {useState} from 'react';
+import {createRoot} from 'react-dom/client';
+import {ImportProgress} from '/src/components/ImportProgress.tsx';
+import '/src/index.css';
+const baseRoute = {id: '__progress_test_fixture__', createdAt: '2026-12-10T03:55:43.051302+00:00', status: 'downloading'};
+function Demo() {
+  const [status, setStatus] = useState('downloading');
+  const [offline, setOffline] = useState(false);
+  const route = {...baseRoute, status: status === 'uploaded' ? 'uploaded' : status === 'failed' ? 'failed' : 'downloading'};
+  const segments = [{index:0, segmentId:0, status, error: status === 'failed' ? 'Simulated disk full error' : null}];
+  return React.createElement('main', {style:{maxWidth:720, margin:'40px auto',padding:24}},
+    React.createElement('h1', null, 'Import progress test fixture'),
+    React.createElement('p', null, 'Synthetic data only. No backend requests.'),
+    React.createElement('div', {style:{display:'flex',gap:8,marginBottom:24}},
+      ...['downloading','uploading','failed','uploaded'].map(s => React.createElement('button',{key:s,onClick:()=>setStatus(s)},s)),
+      React.createElement('button',{onClick:()=>setOffline(!offline)},offline?'Reconnect':'Go offline')),
+    React.createElement(ImportProgress,{route,segments,unavailable:offline}));
+}
+createRoot(document.getElementById('root')).render(React.createElement(Demo));
+</script></html>

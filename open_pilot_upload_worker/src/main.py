@@ -58,7 +58,7 @@ async def _mark_stale_uploading_segments_as_failed(route_service: RouteService, 
             status=SegmentStatus.FAILED,
             error=(
                 "The open_pilot_upload_worker restarted while this segment was uploading. "
-                "| How to fix: Delete the route and import it again to retry this segment."
+                "| How to fix: Use Try uploading failed segments again to retry this segment."
             ),
         )
         route = await route_service.get_route(
@@ -141,21 +141,23 @@ async def upload_segment(
 
     # upload logs
     log_path = segment_path / "logs.json"
-    log_upload_result = minio_service.put_segment_log(
-        segment=segment,
-        log_path=log_path
-    )
-    log_artifact = await artifact_service.create_artifact(
-        bucket=log_upload_result.bucket_name,
-        object_key=log_upload_result.object_name,
-        kind=ArtifactKind.JSON,
-    )
-    await segment_artifact_service.create_segment_artifact(
-        route_id=segment.route_id,
-        segment_id=segment.segment_id,
-        artifact_id=log_artifact.artifact_id,
-        role=ArtifactRole.SEGMENT_LOG,
-    )
+    existing_log = await segment_artifact_service.get_segment_artifact(segment.route_id, segment.segment_id, ArtifactRole.SEGMENT_LOG)
+    if existing_log is None:
+        log_upload_result = minio_service.put_segment_log(
+            segment=segment,
+            log_path=log_path
+        )
+        log_artifact = await artifact_service.create_artifact(
+            bucket=log_upload_result.bucket_name,
+            object_key=log_upload_result.object_name,
+            kind=ArtifactKind.JSON,
+        )
+        await segment_artifact_service.create_segment_artifact(
+            route_id=segment.route_id,
+            segment_id=segment.segment_id,
+            artifact_id=log_artifact.artifact_id,
+            role=ArtifactRole.SEGMENT_LOG,
+        )
     await session.commit()
 
     await segment_service.set_status(route_id=segment.route_id, segment_id=segment.segment_id, status=SegmentStatus.UPLOADED)
@@ -233,6 +235,7 @@ async def _process_segment(
             message=error,
             error_code=error_code_of(e),
         )
+        await session.rollback()
         await record_failure(
             session,
             logger,
@@ -370,6 +373,9 @@ async def main():
                 route_service=route_service,
                 segment_service=segment_service
             )
+            await session.commit()
+            for route in await route_service.get_routes_by_status(RouteStatus.UPLOADING):
+                await _finish_route_if_done(route.route_id, route_service, segment_service)
             await session.commit()
 
             while not stop_event.is_set():

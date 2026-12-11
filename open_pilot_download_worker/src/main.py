@@ -363,6 +363,11 @@ async def create_segments_for_route(
 
     segments: list[Segment] = []
     for index, segment_id in enumerate(route_metadata.segment_numbers):
+        existing = await segment_service.get_segment(route.route_id, segment_id)
+        if existing is not None:
+            if existing.status == SegmentStatus.DOWNLOAD_QUEUE:
+                segments.append(existing)
+            continue
         segment = await segment_service.create_segment(
             route_id=route.route_id,
             segment_id=segment_id,
@@ -386,7 +391,7 @@ async def process_route(
     session: AsyncSession,
 ) -> None:
     route_id = route_to_process.route_id
-    unique_path = str(uuid4())
+    unique_path = getattr(route_to_process, "file_path", None) or str(uuid4())
     data_dir = DATA_ROOT / unique_path
     failures: dict[int, str | None] = {}
     segment_ids: list[int] = []
@@ -513,6 +518,8 @@ async def process_route(
                 )
 
         if failures and len(failures) == len(segment_ids):
+            all_segments = await segment_service.get_segments_by_route(route_id)
+            has_uploaded = any(s.status == SegmentStatus.UPLOADED for s in all_segments)
             shutil.rmtree(data_dir, ignore_errors=True)
             route_error = summarize_segment_failures(
                 failures,
@@ -521,7 +528,7 @@ async def process_route(
             )
             await route_service.set_status(
                 route_id=route_id,
-                status=RouteStatus.FAILED,
+                status=RouteStatus.UPLOADED if has_uploaded else RouteStatus.FAILED,
                 error=route_error,
             )
             await session.commit()
@@ -558,12 +565,16 @@ async def process_route(
             },
         )
     except Exception as error:
+        await session.rollback()
         await route_service.set_download_retry(route_id, None)
         details = describe_download_failure(error)
         logger.exception("Could not process route %s", route_id)
         shutil.rmtree(data_dir, ignore_errors=True)
 
         async def mark_route_failed() -> None:
+            for segment in await segment_service.get_segments_by_route(route_id):
+                if segment.status in (SegmentStatus.DOWNLOAD_QUEUE, SegmentStatus.DOWNLOADING, SegmentStatus.UPLOAD_QUEUE):
+                    await segment_service.set_status(route_id, segment.segment_id, SegmentStatus.FAILED, error=details["message"])
             await route_service.set_status(
                 route_id=route_id,
                 status=RouteStatus.FAILED,

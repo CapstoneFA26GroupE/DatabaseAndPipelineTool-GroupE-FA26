@@ -18,6 +18,10 @@ class FrameUploaderService:
 
 
     async def create_frame(self, segment: Segment, camera_view: CameraType, frame_number: int,  frame_path):
+        existing = await self.frame_service.get_frames_by_route_segment(segment.route_id, segment.segment_id, camera_view)
+        frame = next((f for f in existing if f.frame_id == frame_number), None)
+        if frame is not None and await self.frame_artifact_service.get_frame_artifact(frame.frame_pk, ArtifactRole.FRAME_IMAGE) is not None:
+            return frame
         write_result = self.minio_service.put_segment_image(
             segment=segment,
             camera_view=camera_view,
@@ -25,7 +29,7 @@ class FrameUploaderService:
             frame_path=frame_path
         )
 
-        frame = await self.frame_service.create_frame(
+        frame = frame or await self.frame_service.create_frame(
             route_id=segment.route_id,
             segment_id=segment.segment_id,
             frame_id=frame_number,

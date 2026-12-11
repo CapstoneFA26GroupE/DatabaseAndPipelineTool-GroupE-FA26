@@ -1,14 +1,12 @@
-import type { JobRun, Segment } from "../../api/types";
+import { ImportProgress } from "../ImportProgress";
+import type { Route, JobRun, Segment } from "../../api/types";
 import { Pip } from "./Pip";
 
-export function UploadBar({ segments, jobRuns }: { segments: Segment[]; jobRuns: JobRun[] }) {
-  const total = segments.length;
-  const uploaded = segments.filter((s) => s.status === "uploaded").length;
+export function UploadBar({ route, segments, jobRuns, unavailable }: { route: Route; segments: Segment[]; jobRuns: JobRun[]; unavailable?: boolean }) {
   const uploading = segments.filter(
     (s) => s.status === "uploading" || s.status === "downloading"
   ).length;
   const failed = segments.filter((s) => s.status === "failed").length;
-  const pct = total > 0 ? Math.round((uploaded / total) * 100) : 0;
 
   const activeJobs = jobRuns.filter((r) => r.status === "queued" || r.status === "running").length;
   const succeededJobs = jobRuns.filter((r) => r.status === "succeeded").length;
@@ -16,33 +14,7 @@ export function UploadBar({ segments, jobRuns }: { segments: Segment[]; jobRuns:
 
   return (
     <div>
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: "6px" }}>
-        <span style={{ fontSize: "var(--text-xs)", color: "var(--text-secondary)", fontFamily: "var(--font-mono)" }}>
-          {uploaded} / {total} uploaded
-        </span>
-        <span
-          style={{
-            fontSize: "var(--text-sm)",
-            fontWeight: 700,
-            fontFamily: "var(--font-mono)",
-            color: pct === 100 ? "var(--accent-go)" : failed === total && total > 0 ? "var(--accent-alert)" : "var(--text-primary)",
-          }}
-        >
-          {total > 0 ? `${pct}%` : "—"}
-        </span>
-      </div>
-
-      <div style={{ height: "5px", backgroundColor: "var(--bg-elevated)", border: "1px solid var(--border-subtle)", overflow: "hidden", display: "flex" }}>
-        {uploaded > 0 && total > 0 && (
-          <div style={{ width: `${(uploaded / total) * 100}%`, backgroundColor: "var(--accent-go)", flexShrink: 0 }} />
-        )}
-        {uploading > 0 && total > 0 && (
-          <div style={{ width: `${(uploading / total) * 100}%`, backgroundColor: "var(--accent-caution)", flexShrink: 0 }} />
-        )}
-        {failed > 0 && total > 0 && (
-          <div style={{ width: `${(failed / total) * 100}%`, backgroundColor: "var(--accent-alert)", flexShrink: 0 }} />
-        )}
-      </div>
+      <ImportProgress route={route} segments={segments} unavailable={unavailable} compact />
 
       <div style={{ display: "flex", gap: "var(--space-4)", marginTop: "6px", flexWrap: "wrap" }}>
         {(uploading > 0 || failed > 0) && (

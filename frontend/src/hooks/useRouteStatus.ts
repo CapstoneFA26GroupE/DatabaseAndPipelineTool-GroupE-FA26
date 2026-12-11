@@ -14,7 +14,7 @@ export function useRouteStatus(routeId?: string) {
     refetchInterval: (query) => {
       const route = query.state.data;
       if (!route) return 5000;
-      return ROUTE_TERMINAL_STATUSES.includes(route.status) ? false : 5000;
+      return ROUTE_TERMINAL_STATUSES.includes(route.status) ? 15000 : 3000;
     },
   });
 }

@@ -6,6 +6,7 @@ from db.enums import CameraType, JobSegmentRunImportStatus, JobSegmentRunStatus,
 
 
 class JobSegmentRunResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
     job_run_num: int
     route_id: str
     job_def_id: int

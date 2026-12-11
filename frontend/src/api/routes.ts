@@ -33,3 +33,6 @@ export async function deleteRoute(routeId: string): Promise<void> {
 export function getThumbnailUrl(routeId: string, segmentId: number): string {
   return `${API_BASE}/segments/${encodeURIComponent(routeId)}/${segmentId}/thumbnail`;
 }
+export async function retryFailedSegments(routeId: string): Promise<Route> {
+  return mapRoute(await apiFetch<RouteResponse>(`/routes/retry-failed?${new URLSearchParams({route_id: routeId})}`, {method: "POST"}));
+}

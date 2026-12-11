@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Route deletion test fixture</title>
+<div id="root"></div>
+<script type="module">
+import React, {useState} from 'react';
+import {createRoot} from 'react-dom/client';
+import {QueryClient, QueryClientProvider, MutationCache, useQuery} from '@tanstack/react-query';
+import {useDeleteRoute, useDeletingRouteIds} from '/src/hooks/useDeleteRoute.ts';
+import ErrorToaster from '/src/components/ErrorToaster.tsx';
+import {reportError} from '/src/utils/errorReporter.ts';
+import '/src/index.css';
+
+// All data and DELETE responses are simulated. No request reaches the backend.
+let serverRoutes = [{id:'Synthetic route A'}, {id:'Synthetic route B'}];
+const requests = new Map();
+window.fetch = async (url, init) => {
+  if (init?.method !== 'DELETE') throw new Error('Fixture blocks all other network requests');
+  const id = decodeURIComponent(new URL(url, location.origin).pathname.split('/').pop());
+  return new Promise((resolve) => requests.set(id, (success) => {
+    requests.delete(id);
+    if (success) serverRoutes = serverRoutes.filter(r => r.id !== id);
+    resolve(success ? new Response(null, {status:204}) : new Response(JSON.stringify({detail:'Simulated server rejection'}), {status:409}));
+  }));
+};
+const client = new QueryClient({mutationCache:new MutationCache({onError:(error)=>reportError(error,'Deletion failed; route restored')})});
+function Demo() {
+  const {data:routes=[]} = useQuery({queryKey:['routes'],queryFn:async()=>[...serverRoutes],refetchInterval:1000});
+  const pending = useDeletingRouteIds();
+  const deletion = useDeleteRoute();
+  const [page, setPage] = useState('list');
+  const remove = (id) => {deletion.mutate(id); setPage('list');};
+  const visible = routes.filter(r=>!pending.includes(r.id));
+  return React.createElement('main',{style:{maxWidth:720,margin:'40px auto',padding:24}},
+    React.createElement('h1',null,'Route deletion test fixture'),
+    React.createElement('p',null,'Synthetic data only. No backend requests. Server responses are held until a response button is clicked.'),
+    React.createElement('p',{role:'status'},'Visible routes: '+visible.length+'; pending deletions: '+pending.length),
+    page === 'list' ? visible.map(r=>React.createElement('div',{key:r.id,style:{padding:12,border:'1px solid #ccc'}},
+      React.createElement('span',null,r.id+' '),
+      React.createElement('button',{onClick:()=>remove(r.id)},'Delete '+r.id),
+      React.createElement('button',{onClick:()=>setPage(r.id)},'Open '+r.id))) :
+      React.createElement('section',null,React.createElement('h2',null,page),React.createElement('button',{onClick:()=>remove(page)},'Delete from detail')),
+    pending.map(id=>React.createElement('div',{key:id,style:{padding:12}},'Deleting '+id+' ',
+      React.createElement('button',{onClick:()=>requests.get(id)?.(true)},'Server accepts '+id),
+      React.createElement('button',{onClick:()=>requests.get(id)?.(false)},'Server rejects '+id))),
+    React.createElement(ErrorToaster));
+}
+createRoot(document.getElementById('root')).render(React.createElement(QueryClientProvider,{client},React.createElement(Demo)));
+</script></html>

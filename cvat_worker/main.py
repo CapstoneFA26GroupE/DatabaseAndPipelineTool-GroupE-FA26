@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import shutil
 import signal
 from concurrent.futures import ThreadPoolExecutor
@@ -11,7 +12,7 @@ from cvat_annotation_functions.cvat_detection_loader import (
     load_builtin_cvat_detection_plugins,
 )
 from cvat_annotation_functions.cvat_detection_registry import build_cvat_detection_from_key
-from db.enums import ArtifactKind, JobSegmentRunStatus, JobStatus, JobType
+from db.enums import CameraType, ArtifactKind, JobSegmentRunStatus, JobStatus, JobType
 from depth_config import DepthConfig
 from db.models.job_definition import JobDefinition
 from db.models.job_run import JobRun
@@ -45,7 +46,8 @@ from services.audit_service import (
     entity_id_for,
     record_audit,
 )
-from utilities.error_utilities import describe_exception, error_code_of, record_failure, summarize_segment_failures
+from utilities.error_utilities import safe_job_error, describe_exception, error_code_of, record_failure, summarize_segment_failures
+from utilities.annotation_retry import is_transient_annotation_error, RETRY_DELAYS
 from utilities.logging_utilities import configure_logging
 from utilities.service_builder_utilities import (
     build_job_definition_service,
@@ -64,7 +66,7 @@ logger = configure_logging("cvat_worker")
 # Helpers
 STALE_JOB_RUN_ERROR = (
     "The cvat_worker restarted while this job run was RUNNING, so it was stopped. "
-    "| How to fix: Create a new job run to try again. If the worker keeps restarting, "
+    "| How to fix: Use Resume Job to try again. If the worker keeps restarting, "
     "check its logs (docker compose logs cvat_worker) for crashes or out-of-memory errors."
 )
 STALE_SEGMENT_ERROR = "Stopped because the cvat_worker restarted while this segment was being processed."
@@ -156,7 +158,12 @@ async def create_job_segment_runs_for_job_run(
     segments = await segment_service.get_segments_by_route(route_id=job_run.route_id)
 
     job_segment_runs: list[JobSegmentRun] = []
+    existing = {s.segment_id: s for s in await job_segment_run_service.get_segments_by_job_run(
+        job_run_num=job_run.job_run_num, job_def_id=job_run.job_def_id, route_id=job_run.route_id, camera=job_run.camera)}
     for segment in segments:
+        if segment.segment_id in existing:
+            job_segment_runs.append(existing[segment.segment_id])
+            continue
         job_segment_run = await job_segment_run_service.create_job_segment_run(
             job_run_num=job_run.job_run_num,
             job_def_id=job_run.job_def_id,
@@ -178,6 +185,7 @@ async def process_job_segment_run(
     segment_id: int,
     implementation_key: str,
     config: dict | None,
+    job_type: JobType,
     job_segment_run_service: JobSegmentRunService,
     segment_artifact_download_service: SegmentArtifactDownloadService,
     segment_service: SegmentService,
@@ -201,80 +209,99 @@ async def process_job_segment_run(
     label = f"{_job_run_label(job_run_num, job_def_id, route_id, camera)} segment={segment_id}"
     logger.info("Processing %s", label)
 
-    unique_id = str(uuid4())
-    segment_dir = DATA_DIR / unique_id
-    try:
-        await job_segment_run_service.set_status(**ids, status=JobSegmentRunStatus.RUNNING)
-        await session.commit()
+    for attempt in range(len(RETRY_DELAYS) + 1):
+        unique_id = str(uuid4())
+        segment_dir = DATA_DIR / unique_id
+        retry_safe = False
+        try:
+            existing = await job_segment_run_service.get_job_segment_run(**ids)
+            if existing is not None and existing.status == JobSegmentRunStatus.SUCCEEDED and existing.artifact_id is not None:
+                return None
+            if existing is not None and existing.status == JobSegmentRunStatus.CANCELLED:
+                return "Segment was cancelled."
+            await job_segment_run_service.set_status(**ids, status=JobSegmentRunStatus.RUNNING)
+            await session.commit()
 
-        job_segment_run = await job_segment_run_service.get_job_segment_run(**ids)
-        if job_segment_run is None:
-            raise JobSegmentRunNotFoundError(
-                job_run_num=job_run_num, job_def_id=job_def_id, route_id=route_id, segment_id=segment_id
+            job_segment_run = await job_segment_run_service.get_job_segment_run(**ids)
+            if job_segment_run is None:
+                raise JobSegmentRunNotFoundError(
+                    job_run_num=job_run_num, job_def_id=job_def_id, route_id=route_id, segment_id=segment_id
+                )
+
+            segment = await segment_service.get_segment(route_id=route_id, segment_id=segment_id)
+            if not segment:
+                raise SegmentNotFoundError(route_id=route_id, segment_id=segment_id)
+
+            retry_safe = True
+            await segment_artifact_download_service.download_segment_frames(
+                segment=segment, dest_path=segment_dir, camera=camera
             )
 
-        segment = await segment_service.get_segment(route_id=route_id, segment_id=segment_id)
-        if not segment:
-            raise SegmentNotFoundError(route_id=route_id, segment_id=segment_id)
-
-        await segment_artifact_download_service.download_segment_frames(
-            segment=segment, dest_path=segment_dir, camera=camera
-        )
-
-        kind = ArtifactKind.JSON
-        if job_definition.type == JobType.DEPTH:
-            from depth_estimation import create_depth_archive
-            if job_definition.implementation_key != "depth_anything_3":
-                raise ValueError("Unsupported depth implementation; use depth_anything_3.")
-            segment_detection_file_path = create_depth_archive(
-                segment_dir, segment_dir / "depth-labels.zip",
-                DepthConfig.model_validate(job_definition.config),
-                camera=job_segment_run.camera.value, route_id=job_segment_run.route_id,
-                segment_id=job_segment_run.segment_id,
+            kind = ArtifactKind.JSON
+            if job_type == JobType.DEPTH:
+                from depth_estimation import create_depth_archive
+                if implementation_key != "depth_anything_3":
+                    raise ValueError("Unsupported depth implementation; use depth_anything_3.")
+                segment_detection_file_path = create_depth_archive(
+                    segment_dir, segment_dir / "depth-labels.zip",
+                    DepthConfig.model_validate(config),
+                    camera=job_segment_run.camera.value, route_id=job_segment_run.route_id,
+                    segment_id=job_segment_run.segment_id,
+                )
+                kind = ArtifactKind.ZIP
+            else:
+                cvat_function = build_cvat_detection_from_key(
+                    key=implementation_key, config=config,
+                )
+                segment_detection_file_path = cvat_service.get_detections_for_segment(
+                    segment_dir=segment_dir, cvat_function=cvat_function, output_dir=segment_dir,
+                )
+            object_write_result = minio_service.put_job_segment_run_data(
+                job_segment_run=job_segment_run,
+                file_path=segment_detection_file_path
             )
-            kind = ArtifactKind.ZIP
-        else:
-            cvat_function = build_cvat_detection_from_key(
-                key=job_definition.implementation_key, config=job_definition.config,
+
+            # Do not replay an ambiguous database write/commit.
+            retry_safe = False
+            artifact = await artifact_service.create_artifact(
+                bucket=minio_service.bucket_name,
+                object_key=object_write_result.object_name,
+                kind=kind
             )
-            segment_detection_file_path = cvat_service.get_detections_for_segment(
-                segment_dir=segment_dir, cvat_function=cvat_function, output_dir=segment_dir,
-            )
-        object_write_result = minio_service.put_job_segment_run_data(
-            job_segment_run=job_segment_run,
-            file_path=segment_detection_file_path
-        )
 
-        artifact = await artifact_service.create_artifact(
-            bucket=minio_service.bucket_name,
-            object_key=object_write_result.object_name,
-            kind=kind
-        )
+            job_segment_run.artifact_id = artifact.artifact_id
+            job_segment_run.error = None
 
-        job_segment_run.artifact_id = artifact.artifact_id
+            await job_segment_run_service.set_status(**ids, status=JobSegmentRunStatus.SUCCEEDED)
+            await session.commit()
+            logger.info("Succeeded %s", label)
+            return None
 
-        await job_segment_run_service.set_status(**ids, status=JobSegmentRunStatus.SUCCEEDED)
-        await session.commit()
-        logger.info("Succeeded %s", label)
-        return None
-
-    except Exception as e:
-        logging.exception("Failed to process job segment run %s", job_segment_run)
-        await job_segment_run_service.set_status(
-            job_run_num=job_segment_run.job_run_num,
-            job_def_id=job_segment_run.job_def_id,
-            route_id=job_segment_run.route_id,
-            segment_id=job_segment_run.segment_id,
-            camera=job_segment_run.camera,
-            status=JobSegmentRunStatus.FAILED,
-        )
-        await session.commit()
-        if job_definition.type == JobType.DEPTH:
-            raise RuntimeError(f"Depth segment {job_segment_run.segment_id} failed: {e}") from e
-    finally:
-        if segment_dir.exists():
-            logger.info("Removing dir: %s", segment_dir)
-            shutil.rmtree(segment_dir, ignore_errors=True)
+        except Exception as e:
+            logger.exception("Failed to process %s", label)
+            error = safe_job_error(e)
+            await session.rollback()
+            if retry_safe and attempt < len(RETRY_DELAYS) and is_transient_annotation_error(e):
+                delay = RETRY_DELAYS[attempt]
+                message = f"Temporary service error. Retrying automatically in {delay}s (attempt {attempt + 2}/{len(RETRY_DELAYS) + 1}). {error}"
+                await job_segment_run_service.set_status(**ids, status=JobSegmentRunStatus.RUNNING, error=message)
+                await session.commit()
+                logger.warning("%s: %s", label, message)
+                # Clean up this attempt before waiting; successful segment artifacts are untouched.
+                shutil.rmtree(segment_dir, ignore_errors=True)
+                await asyncio.sleep(delay)
+                # Reload ORM state after backoff; cancellation and completed records win.
+                session.expire_all()
+                continue
+            if retry_safe and is_transient_annotation_error(e):
+                error = f"Automatic retries exhausted after {attempt + 1} attempts. {error}"
+            await job_segment_run_service.set_status(**ids, status=JobSegmentRunStatus.FAILED, error=error)
+            await session.commit()
+            return error
+        finally:
+            if segment_dir.exists():
+                logger.info("Removing dir: %s", segment_dir)
+                shutil.rmtree(segment_dir, ignore_errors=True)
 
 
 async def _process_job_run(
@@ -289,7 +316,8 @@ async def _process_job_run(
     artifact_service: ArtifactService,
     session: AsyncSession,
 ):
-    logging.info(f"Processing job {job_run}")
+    ids = dict(job_run_num=job_run.job_run_num, job_def_id=job_run.job_def_id, route_id=job_run.route_id, camera=job_run.camera)
+    logging.info("Processing job %s", ids)
     job_segment_runs = []
     try:
         job_definition = await job_definition_service.get_job_definition(job_def_id=ids["job_def_id"])
@@ -300,26 +328,29 @@ async def _process_job_run(
                 raise ValueError("Unsupported depth implementation; use depth_anything_3.")
             DepthConfig.model_validate(job_definition.config).calibration_for(job_run.camera.value)
 
+        implementation_key = job_definition.implementation_key
+        config = job_definition.config
+        job_type = job_definition.type
         # Create job_segment_runs for each segment
         job_segment_runs = await create_job_segment_runs_for_job_run(
             job_run=job_run,
             job_segment_run_service=job_segment_run_service,
             segment_service=segment_service,
         )
-        segment_ids = [job_segment_run.segment_id for job_segment_run in job_segment_runs]
+        segment_ids = [s.segment_id for s in job_segment_runs if s.status == JobSegmentRunStatus.QUEUED]
         await session.commit()
 
-        if not segment_ids:
+        if not job_segment_runs:
             raise RouteHasNoSegmentsError(ids["route_id"])
 
         # Process every segment; a failed segment does not stop the others
-        failures: dict[int, str] = {}
         for segment_id in segment_ids:
-            error = await process_job_segment_run(
+            await process_job_segment_run(
                 **ids,
                 segment_id=segment_id,
                 implementation_key=implementation_key,
                 config=config,
+                job_type=job_type,
                 job_segment_run_service=job_segment_run_service,
                 segment_service=segment_service,
                 segment_artifact_download_service=segment_artifact_download_service,
@@ -329,41 +360,33 @@ async def _process_job_run(
                 session=session,
             )
 
+        job_segment_runs = await job_segment_run_service.get_segments_by_job_run(**ids)
         incomplete = [s.segment_id for s in job_segment_runs if s.status != JobSegmentRunStatus.SUCCEEDED or s.artifact_id is None]
         if incomplete:
             await job_run_service.set_error(
-                job_run_num=job_run.job_run_num, job_def_id=job_run.job_def_id,
-                route_id=job_run.route_id, camera=job_run.camera,
+                **ids,
                 error=f"Annotation incomplete for segments {incomplete}. Export is unavailable until these segments are successfully processed. Completed annotations were preserved.",
             )
             await session.commit()
             return
-        logging.info(f"Processing job suceeded: {job_run}")
+        logging.info("Processing job succeeded: %s", ids)
         await job_run_service.set_status(
-            job_run_num=job_run.job_run_num,
-            job_def_id=job_run.job_def_id,
-            route_id=job_run.route_id,
-            camera=job_run.camera,
+            **ids,
             status=JobStatus.SUCCEEDED,
         )
         await session.commit()
 
     except Exception as e:
-        logging.exception("Job processing failed: %s", job_run)
-        for segment_run in job_segment_runs:
-            if segment_run.status in (JobSegmentRunStatus.QUEUED, JobSegmentRunStatus.RUNNING):
-                await job_segment_run_service.set_status(
-                    job_run_num=segment_run.job_run_num, job_def_id=segment_run.job_def_id,
-                    route_id=segment_run.route_id, camera=segment_run.camera,
-                    segment_id=segment_run.segment_id, status=JobSegmentRunStatus.FAILED,
-                )
-        await job_run_service.set_error(
-            job_run_num=job_run.job_run_num,
-            job_def_id=job_run.job_def_id,
-            route_id=job_run.route_id,
-            camera=job_run.camera,
-            error=str(e),
-        )
+        logger.exception("Job processing failed: %s", ids)
+        error = safe_job_error(e)
+        await session.rollback()
+        segments = await job_segment_run_service.get_segments_by_job_run(**ids)
+        for segment in segments:
+            if segment.status in (JobSegmentRunStatus.QUEUED, JobSegmentRunStatus.RUNNING):
+                await job_segment_run_service.set_status(**ids, segment_id=segment.segment_id,
+                    status=JobSegmentRunStatus.FAILED, error=error)
+        await job_run_service.set_error(**ids, error=error)
+        await session.commit()
         await _audit_job_run("job_run.finished", OUTCOME_FAILURE, ids, message=error, error_code=error_code_of(e))
 
 

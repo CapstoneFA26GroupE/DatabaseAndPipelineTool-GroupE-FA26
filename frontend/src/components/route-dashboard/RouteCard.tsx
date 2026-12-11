@@ -4,7 +4,7 @@ import { formatDate } from "../../utils/formatters";
 import { RouteThumbnail } from "./RouteThumbnail";
 import { StatusBadge } from "./StatusBadge";
 import { UploadBar } from "./UploadBar";
-import { deleteRoute } from "../../api/routes";
+import { useDeleteRoute } from "../../hooks/useDeleteRoute";
 import { FailureReason } from "../FailureReason";
 import { TimeOfDayBadge } from "../TimeOfDayBadge";
 
@@ -13,17 +13,18 @@ export function RouteCard({
   segments,
   jobRuns,
   onClick,
-  onDeleted,
+  importStatusUnavailable,
 }: {
   route: Route;
   segments: Segment[];
   jobRuns: JobRun[];
   onClick: () => void;
-  onDeleted?: () => void;
+  importStatusUnavailable?: boolean;
 }) {
   const [hovered, setHovered] = useState(false);
   const [copied, setCopied] = useState(false);
-  const [deleting, setDeleting] = useState(false);
+  const deletion = useDeleteRoute();
+  const deleting = deletion.isPending;
 
   function handleCopy(e: React.MouseEvent) {
     e.stopPropagation();
@@ -33,16 +34,10 @@ export function RouteCard({
     });
   }
 
-  async function handleDelete(e: React.MouseEvent) {
+  function handleDelete(e: React.MouseEvent) {
     e.stopPropagation();
     if (!confirm(`Delete route "${route.id}"?`)) return;
-    setDeleting(true);
-    try {
-      await deleteRoute(route.id);
-      onDeleted?.();
-    } finally {
-      setDeleting(false);
-    }
+    deletion.mutate(route.id);
   }
 
   const activeJobCount = jobRuns.filter((r) => r.status === "queued" || r.status === "running").length;
@@ -119,10 +114,10 @@ export function RouteCard({
         </div>
 
         <div style={{ height: "1px", backgroundColor: "var(--border-subtle)" }} />
-        <UploadBar segments={segments} jobRuns={jobRuns} />
+        <UploadBar route={route} segments={segments} jobRuns={jobRuns} unavailable={importStatusUnavailable} />
         {(route.downloadError || route.status === "failed") && (
           <p role="alert" style={{ color: "var(--accent-alert)", fontSize: "var(--text-xs)", margin: 0, lineHeight: 1.5 }}>
-            {route.downloadError || "This route failed before detailed errors were recorded. Check the worker logs or retry it. To retry, delete the failed route and import it again."}
+            {route.downloadError || "This route failed before detailed errors were recorded. Check the worker logs or retry it. Use the failed-segment retry button on the route page."}
           </p>
         )}
       </div>

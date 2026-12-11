@@ -615,3 +615,9 @@ body::before {
   background-color: var(--bg-inverse);
   z-index: 9999;
 }
+
+/* Estimates update once per second; interpolate between those observations. */
+.import-progress-fill { transition: width 1s linear; }
+@media (prefers-reduced-motion: reduce) {
+  .import-progress-fill { transition: none; }
+}
